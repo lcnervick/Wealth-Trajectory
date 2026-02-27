@@ -1,0 +1,64 @@
+import type { PlannerState } from './types';
+
+const finite = (value: number): boolean => Number.isFinite(value);
+
+export const validatePlannerState = (state: PlannerState): string[] => {
+  const warnings: string[] = [];
+
+  const scalarChecks: Array<[string, number]> = [
+    ['Projection years', state.projectionYears],
+    ['Annual inflation', state.annualInflationRatePct],
+    ['Income monthly', state.incomeMonthly],
+    ['Income annual growth', state.incomeAnnualGrowthPct],
+    ['Consumables value', state.consumablesValue],
+    ['Bills monthly', state.billsMonthly],
+    ['Tithing percent', state.tithingPct],
+    ['Bucket value', state.bucketValue],
+  ];
+
+  for (const [label, value] of scalarChecks) {
+    if (!finite(value)) {
+      warnings.push(`${label} must be a finite number.`);
+    }
+  }
+
+  if (state.projectionYears <= 0) {
+    warnings.push('Projection years must be greater than 0.');
+  }
+
+  if (state.tithingPct < 0 || state.tithingPct > 100) {
+    warnings.push('Tithing percent should be between 0 and 100.');
+  }
+
+  if (state.consumablesMode === 'percent_income' && (state.consumablesValue < 0 || state.consumablesValue > 100)) {
+    warnings.push('Consumables percent should be between 0 and 100.');
+  }
+
+  if (state.bucketMode === 'percent_residual' && (state.bucketValue < 0 || state.bucketValue > 100)) {
+    warnings.push('Bucket percent of residual should be between 0 and 100.');
+  }
+
+  for (const account of state.accounts) {
+    const values = [account.startingBalance, account.annualRatePct, account.monthlyContribution, account.monthlyPayment];
+
+    if (!values.every(finite)) {
+      warnings.push(`Account "${account.name}" has invalid numeric values.`);
+    }
+  }
+
+  for (const event of state.events) {
+    if (event.endMonthIndex !== undefined && event.endMonthIndex < event.startMonthIndex) {
+      warnings.push(`Event "${event.name}" has endMonthIndex before startMonthIndex.`);
+    }
+
+    if (event.frequency === 'yearly' && event.monthOfYear !== undefined && (event.monthOfYear < 1 || event.monthOfYear > 12)) {
+      warnings.push(`Event "${event.name}" monthOfYear should be in 1-12.`);
+    }
+
+    if (event.frequency === 'one_time' && event.oneTimeMonthIndex !== undefined && event.oneTimeMonthIndex < 0) {
+      warnings.push(`Event "${event.name}" oneTimeMonthIndex should be >= 0.`);
+    }
+  }
+
+  return warnings;
+};

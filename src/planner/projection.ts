@@ -1,0 +1,255 @@
+import type {
+  Account,
+  AccountEndBalance,
+  CashFlowSnapshot,
+  PlannerState,
+  ProjectionResult,
+  ProjectionRow,
+  ScheduledEvent,
+} from './types';
+
+const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max);
+
+const annualPctToMonthlyRate = (annualPct: number): number => Math.pow(1 + annualPct / 100, 1 / 12) - 1;
+
+const monthLabel = (date: Date): string => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+};
+
+const addMonths = (date: Date, monthOffset: number): Date =>
+  new Date(date.getFullYear(), date.getMonth() + monthOffset, 1);
+
+const uniqueWarning = (warnings: Set<string>, message: string): void => {
+  warnings.add(message);
+};
+
+const eventMatchesMonth = (event: ScheduledEvent, monthIndex: number, monthDate: Date): boolean => {
+  if (monthIndex < event.startMonthIndex) {
+    return false;
+  }
+
+  if (event.endMonthIndex !== undefined && monthIndex > event.endMonthIndex) {
+    return false;
+  }
+
+  switch (event.frequency) {
+    case 'monthly':
+      return true;
+    case 'yearly': {
+      const monthOfYear = clamp(Math.round(event.monthOfYear ?? 1), 1, 12);
+      return monthDate.getMonth() + 1 === monthOfYear;
+    }
+    case 'one_time': {
+      const oneTimeMonthIndex = event.oneTimeMonthIndex ?? event.startMonthIndex;
+      return monthIndex === oneTimeMonthIndex;
+    }
+    default:
+      return false;
+  }
+};
+
+const signedEventDelta = (accountType: Account['type'], kind: ScheduledEvent['kind'], amount: number): number => {
+  const normalizedAmount = Math.abs(amount);
+
+  if (accountType === 'debt') {
+    return kind === 'credit' ? -normalizedAmount : normalizedAmount;
+  }
+
+  return kind === 'credit' ? normalizedAmount : -normalizedAmount;
+};
+
+const projectAccountMonth = (
+  account: Account,
+  startBalance: number,
+  monthlyRate: number,
+  baseContribution: number,
+  eventDelta: number,
+): { contributionOrPayment: number; endBalance: number; interestDelta: number } => {
+  const interestDelta = startBalance * monthlyRate;
+  let contributionOrPayment = baseContribution;
+  let endBalance = startBalance + interestDelta + contributionOrPayment + eventDelta;
+
+  if (account.type === 'debt' && endBalance < 0) {
+    contributionOrPayment -= endBalance;
+    endBalance = 0;
+  }
+
+  return { contributionOrPayment, endBalance, interestDelta };
+};
+
+export interface ProjectionOptions {
+  startDate?: Date;
+}
+
+export const runProjection = (state: PlannerState, options?: ProjectionOptions): ProjectionResult => {
+  const horizonMonths = Math.max(1, Math.round(state.projectionYears * 12));
+  const startDate = options?.startDate ?? new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  const monthlyInflation = annualPctToMonthlyRate(state.annualInflationRatePct);
+  const monthlyIncomeGrowth = annualPctToMonthlyRate(state.incomeAnnualGrowthPct);
+  const warnings = new Set<string>();
+
+  const enabledAccounts = state.accounts.filter((account) => account.enabled);
+  const rowsByAccount: Record<string, ProjectionRow[]> = {};
+  const balances = new Map<string, number>();
+
+  for (const account of enabledAccounts) {
+    rowsByAccount[account.id] = [];
+    balances.set(account.id, account.startingBalance);
+  }
+
+  if (enabledAccounts.length === 0) {
+    uniqueWarning(warnings, 'No enabled accounts found. Enable at least one account to run a projection.');
+  }
+
+  const cashFlow: CashFlowSnapshot[] = [];
+
+  for (let monthIndex = 0; monthIndex < horizonMonths; monthIndex += 1) {
+    const monthDate = addMonths(startDate, monthIndex);
+    const dateLabel = monthLabel(monthDate);
+
+    const income = state.incomeMonthly * Math.pow(1 + monthlyIncomeGrowth, monthIndex);
+    const consumables =
+      state.consumablesMode === 'amount' ? state.consumablesValue : income * (state.consumablesValue / 100);
+    const bills = state.billsMonthly;
+    const tithing = income * (state.tithingPct / 100);
+
+    const debtPayments = enabledAccounts
+      .filter((account) => account.type === 'debt')
+      .reduce((sum, account) => sum + Math.max(0, account.monthlyPayment), 0);
+
+    const fixedContributions = enabledAccounts
+      .filter((account) => account.type !== 'debt')
+      .reduce((sum, account) => sum + Math.max(0, account.monthlyContribution), 0);
+
+    const residualBeforeDynamic = income - consumables - bills - tithing - debtPayments - fixedContributions;
+
+    if (residualBeforeDynamic < 0) {
+      uniqueWarning(
+        warnings,
+        `Negative residual cash flow starts at ${dateLabel}. Dynamic bucket allocation is skipped while residual is negative.`,
+      );
+    }
+
+    let residualAllocated = 0;
+    const bucketAccounts = enabledAccounts.filter((account) => account.type === 'bucket');
+
+    if (residualBeforeDynamic > 0) {
+      if (state.bucketMode === 'percent_residual') {
+        residualAllocated = residualBeforeDynamic * (clamp(state.bucketValue, 0, 100) / 100);
+      } else {
+        residualAllocated = Math.min(Math.max(0, state.bucketValue), residualBeforeDynamic);
+      }
+
+      if (bucketAccounts.length === 0 && residualAllocated > 0) {
+        uniqueWarning(warnings, 'Residual allocation requested but there are no enabled bucket accounts.');
+        residualAllocated = 0;
+      }
+    }
+
+    const residualAfterDynamic = residualBeforeDynamic - residualAllocated;
+    const perBucketResidual = bucketAccounts.length > 0 ? residualAllocated / bucketAccounts.length : 0;
+
+    for (const account of enabledAccounts) {
+      const startBalance = balances.get(account.id) ?? account.startingBalance;
+      const monthlyRate = annualPctToMonthlyRate(account.annualRatePct);
+
+      const fixedAmount = account.type === 'debt' ? -Math.max(0, account.monthlyPayment) : Math.max(0, account.monthlyContribution);
+      const residualAmount = account.type === 'bucket' ? perBucketResidual : 0;
+      const baseContribution = fixedAmount + residualAmount;
+
+      const eventDelta = state.events
+        .filter((event) => event.targetAccountId === account.id)
+        .filter((event) => {
+          if (event.endMonthIndex !== undefined && event.endMonthIndex < event.startMonthIndex) {
+            uniqueWarning(warnings, `Event "${event.name}" has endMonthIndex before startMonthIndex and was ignored.`);
+            return false;
+          }
+
+          return eventMatchesMonth(event, monthIndex, monthDate);
+        })
+        .reduce((sum, event) => sum + signedEventDelta(account.type, event.kind, event.amount), 0);
+
+      const { contributionOrPayment, endBalance, interestDelta } = projectAccountMonth(
+        account,
+        startBalance,
+        monthlyRate,
+        baseContribution,
+        eventDelta,
+      );
+
+      if (account.type === 'debt' && startBalance + interestDelta + baseContribution + eventDelta < 0) {
+        uniqueWarning(
+          warnings,
+          `Debt account "${account.name}" reaches zero before all configured payments/events are applied in ${dateLabel}.`,
+        );
+      }
+
+      const inflationFactor = Math.pow(1 + monthlyInflation, monthIndex + 1);
+
+      const row: ProjectionRow = {
+        monthIndex,
+        dateLabel,
+        accountId: account.id,
+        startBalance,
+        interestDelta,
+        contributionOrPayment,
+        eventDelta,
+        endBalance,
+        endBalanceReal: endBalance / inflationFactor,
+      };
+
+      rowsByAccount[account.id].push(row);
+      balances.set(account.id, endBalance);
+    }
+
+    cashFlow.push({
+      monthIndex,
+      dateLabel,
+      income,
+      consumables,
+      bills,
+      tithing,
+      debtPayments,
+      fixedContributions,
+      residualBeforeDynamic,
+      residualAllocated,
+      residualAfterDynamic,
+    });
+  }
+
+  return {
+    rowsByAccount,
+    cashFlow,
+    warnings: [...warnings],
+    horizonMonths,
+    accounts: enabledAccounts,
+  };
+};
+
+export const getAccountEndBalances = (result: ProjectionResult, _horizonMonths: number): AccountEndBalance[] =>
+  Object.entries(result.rowsByAccount).map(([accountId, rows]) => {
+    const account = result.accounts.find((item) => item.id === accountId);
+    const finalRow = rows[rows.length - 1];
+
+    if (!finalRow) {
+      return {
+        accountId,
+        accountName: account?.name ?? accountId,
+        accountType: account?.type ?? 'asset',
+        endBalance: 0,
+        endBalanceReal: 0,
+      };
+    }
+
+    return {
+      accountId,
+      accountName: account?.name ?? accountId,
+      accountType: account?.type ?? 'asset',
+      endBalance: finalRow.endBalance,
+      endBalanceReal: finalRow.endBalanceReal,
+    };
+  });
+
+export const getAccountRows = (result: ProjectionResult, accountId: string): ProjectionRow[] => result.rowsByAccount[accountId] ?? [];

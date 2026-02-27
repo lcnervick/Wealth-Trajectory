@@ -1,0 +1,188 @@
+import { describe, expect, it } from 'vitest';
+import { runProjection } from './projection';
+import type { PlannerState } from './types';
+
+const startDate = new Date(2026, 0, 1);
+
+const baseState = (): PlannerState => ({
+  projectionYears: 1,
+  annualInflationRatePct: 0,
+  incomeMonthly: 0,
+  incomeAnnualGrowthPct: 0,
+  consumablesMode: 'amount',
+  consumablesValue: 0,
+  billsMonthly: 0,
+  tithingPct: 0,
+  bucketMode: 'amount',
+  bucketValue: 0,
+  accounts: [],
+  events: [],
+});
+
+const approx = (actual: number, expected: number, tolerance = 1e-6): void => {
+  expect(Math.abs(actual - expected)).toBeLessThanOrEqual(tolerance);
+};
+
+describe('runProjection', () => {
+  it('handles zero-rate sanity checks', () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'asset-1',
+        name: 'Asset',
+        type: 'asset',
+        startingBalance: 100,
+        annualRatePct: 0,
+        monthlyContribution: 100,
+        monthlyPayment: 0,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+    const rows = result.rowsByAccount['asset-1'];
+    const final = rows[rows.length - 1];
+
+    expect(final.endBalance).toBe(1300);
+  });
+
+  it('pays down debt with manual monthly payment', () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'debt-1',
+        name: 'Debt',
+        type: 'debt',
+        startingBalance: 1200,
+        annualRatePct: 0,
+        monthlyContribution: 0,
+        monthlyPayment: 100,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+    const rows = result.rowsByAccount['debt-1'];
+    const final = rows[rows.length - 1];
+
+    expect(final.endBalance).toBe(0);
+  });
+
+  it('compounds an asset with annual rate conversion', () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'asset-1',
+        name: 'Asset',
+        type: 'asset',
+        startingBalance: 1000,
+        annualRatePct: 12,
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+    const final = result.rowsByAccount['asset-1'][11];
+
+    approx(final.endBalance, 1120, 0.0001);
+  });
+
+  it('applies yearly reimbursement events for four years', () => {
+    const state = baseState();
+    state.projectionYears = 5;
+    state.accounts = [
+      {
+        id: 'student-loan',
+        name: 'Student Loan',
+        type: 'debt',
+        startingBalance: 250000,
+        annualRatePct: 0,
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        enabled: true,
+      },
+    ];
+    state.events = [
+      {
+        id: 'reimbursement',
+        name: 'Reimbursement',
+        targetAccountId: 'student-loan',
+        kind: 'credit',
+        amount: 40000,
+        frequency: 'yearly',
+        monthOfYear: 1,
+        startMonthIndex: 0,
+        endMonthIndex: 47,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+    const final = result.rowsByAccount['student-loan'][59];
+
+    expect(final.endBalance).toBe(90000);
+  });
+
+  it('allocates residual to bucket accounts in percent and amount modes', () => {
+    const buildState = (bucketMode: PlannerState['bucketMode'], bucketValue: number): PlannerState => ({
+      ...baseState(),
+      incomeMonthly: 1000,
+      bucketMode,
+      bucketValue,
+      accounts: [
+        {
+          id: 'bucket-1',
+          name: 'Bucket 1',
+          type: 'bucket',
+          startingBalance: 0,
+          annualRatePct: 0,
+          monthlyContribution: 0,
+          monthlyPayment: 0,
+          enabled: true,
+        },
+        {
+          id: 'bucket-2',
+          name: 'Bucket 2',
+          type: 'bucket',
+          startingBalance: 0,
+          annualRatePct: 0,
+          monthlyContribution: 0,
+          monthlyPayment: 0,
+          enabled: true,
+        },
+      ],
+    });
+
+    const percentResult = runProjection(buildState('percent_residual', 50), { startDate });
+    const amountResult = runProjection(buildState('amount', 300), { startDate });
+
+    expect(percentResult.rowsByAccount['bucket-1'][0].contributionOrPayment).toBe(250);
+    expect(percentResult.rowsByAccount['bucket-2'][0].contributionOrPayment).toBe(250);
+    expect(amountResult.rowsByAccount['bucket-1'][0].contributionOrPayment).toBe(150);
+    expect(amountResult.rowsByAccount['bucket-2'][0].contributionOrPayment).toBe(150);
+  });
+
+  it('calculates inflation-adjusted balances', () => {
+    const state = baseState();
+    state.annualInflationRatePct = 12;
+    state.accounts = [
+      {
+        id: 'asset-1',
+        name: 'Asset',
+        type: 'asset',
+        startingBalance: 1200,
+        annualRatePct: 0,
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+    const firstRow = result.rowsByAccount['asset-1'][0];
+    const monthlyInflation = Math.pow(1 + 0.12, 1 / 12) - 1;
+
+    approx(firstRow.endBalanceReal, 1200 / (1 + monthlyInflation), 0.0001);
+  });
+});

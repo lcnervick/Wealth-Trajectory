@@ -1,0 +1,86 @@
+export type ConsumablesMode = 'amount' | 'percent_income';
+export type BucketMode = 'amount' | 'percent_residual';
+export type AccountType = 'debt' | 'asset' | 'bucket';
+export type EventKind = 'credit' | 'debit';
+export type EventFrequency = 'monthly' | 'yearly' | 'one_time';
+
+export interface Account {
+  id: string;
+  name: string;
+  type: AccountType;
+  startingBalance: number;
+  annualRatePct: number;
+  monthlyContribution: number;
+  monthlyPayment: number;
+  enabled: boolean;
+}
+
+export interface ScheduledEvent {
+  id: string;
+  name: string;
+  targetAccountId: string;
+  kind: EventKind;
+  amount: number;
+  frequency: EventFrequency;
+  monthOfYear?: number;
+  oneTimeMonthIndex?: number;
+  startMonthIndex: number;
+  endMonthIndex?: number;
+}
+
+export interface PlannerState {
+  projectionYears: number;
+  annualInflationRatePct: number;
+  incomeMonthly: number;
+  incomeAnnualGrowthPct: number;
+  consumablesMode: ConsumablesMode;
+  consumablesValue: number;
+  billsMonthly: number;
+  tithingPct: number;
+  bucketMode: BucketMode;
+  bucketValue: number;
+  accounts: Account[];
+  events: ScheduledEvent[];
+}
+
+export interface ProjectionRow {
+  monthIndex: number;
+  dateLabel: string;
+  accountId: string;
+  startBalance: number;
+  interestDelta: number;
+  contributionOrPayment: number;
+  eventDelta: number;
+  endBalance: number;
+  endBalanceReal: number;
+}
+
+export interface CashFlowSnapshot {
+  monthIndex: number;
+  dateLabel: string;
+  income: number;
+  consumables: number;
+  bills: number;
+  tithing: number;
+  debtPayments: number;
+  fixedContributions: number;
+  residualBeforeDynamic: number;
+  residualAllocated: number;
+  residualAfterDynamic: number;
+}
+
+export interface AccountEndBalance {
+  accountId: string;
+  accountName: string;
+  accountType: AccountType;
+  endBalance: number;
+  endBalanceReal: number;
+}
+
+export interface ProjectionResult {
+  rowsByAccount: Record<string, ProjectionRow[]>;
+  cashFlow: CashFlowSnapshot[];
+  warnings: string[];
+  horizonMonths: number;
+  accounts: Account[];
+}
