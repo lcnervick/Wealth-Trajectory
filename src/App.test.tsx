@@ -206,4 +206,51 @@ describe('App', () => {
 
     expect(await screen.findByText(/Import failed/i)).toBeInTheDocument();
   });
+
+  it('uses duration-based event inputs instead of raw month-index end fields', async () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'student-loan',
+        name: 'Student Loan',
+        type: 'debt',
+        startingBalance: 1000,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    state.events = [
+      {
+        id: 'evt-1',
+        name: 'Reimbursement',
+        targetAccountId: 'student-loan',
+        kind: 'credit',
+        amount: 40000,
+        frequency: 'yearly',
+        monthOfYear: 11,
+        startMonthIndex: 0,
+        endMonthIndex: 47,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(screen.getByLabelText('Start After evt-1')).toBeInTheDocument();
+    expect(screen.getByLabelText('Duration evt-1')).toHaveValue(4);
+    expect(screen.queryByLabelText('End Month evt-1')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Start Month Index/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/End Month Index/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/One Time Month Index/i)).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Frequency evt-1'), 'one_time');
+    expect(screen.getByLabelText('Occurs After evt-1')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Start After evt-1')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Duration evt-1')).not.toBeInTheDocument();
+  });
 });

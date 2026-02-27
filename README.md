@@ -85,7 +85,8 @@ Use Scheduled Events for reimbursements, bonuses, lump-sum payments, or one-off 
 - `credit` lowers debt balances, raises asset/bucket balances
 - `debit` raises debt balances, lowers asset/bucket balances
 - yearly events support `monthOfYear`
-- one-time events support `oneTimeMonthIndex`
+- recurring events use `Start After (Months)` + `For (Months/Years)`
+- one-time events use `Occurs After (Months)`
 
 ### 4) Read Results
 

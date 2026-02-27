@@ -171,7 +171,7 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
         .filter((event) => event.targetAccountId === account.id)
         .filter((event) => {
           if (event.endMonthIndex !== undefined && event.endMonthIndex < event.startMonthIndex) {
-            uniqueWarning(warnings, `Event "${event.name}" has endMonthIndex before startMonthIndex and was ignored.`);
+            uniqueWarning(warnings, `Event "${event.name}" has an invalid timing window and was ignored.`);
             return false;
           }
 

@@ -55,7 +55,7 @@ export const validatePlannerState = (state: PlannerState): string[] => {
 
   for (const event of state.events) {
     if (event.endMonthIndex !== undefined && event.endMonthIndex < event.startMonthIndex) {
-      warnings.push(`Event "${event.name}" has endMonthIndex before startMonthIndex.`);
+      warnings.push(`Event "${event.name}" has an invalid timing window: end occurs before start.`);
     }
 
     if (event.frequency === 'yearly' && event.monthOfYear !== undefined && (event.monthOfYear < 1 || event.monthOfYear > 12)) {
@@ -63,7 +63,7 @@ export const validatePlannerState = (state: PlannerState): string[] => {
     }
 
     if (event.frequency === 'one_time' && event.oneTimeMonthIndex !== undefined && event.oneTimeMonthIndex < 0) {
-      warnings.push(`Event "${event.name}" oneTimeMonthIndex should be >= 0.`);
+      warnings.push(`Event "${event.name}" one-time offset must be 0 or greater.`);
     }
   }
 

@@ -52,8 +52,96 @@ const createEvent = (targetAccountId: string): ScheduledEvent => ({
   monthOfYear: 1,
   oneTimeMonthIndex: 0,
   startMonthIndex: 0,
-  endMonthIndex: undefined,
+  endMonthIndex: 11,
 });
+
+const toNonNegativeInt = (value: number): number => Math.max(0, Math.round(value));
+const toPositiveInt = (value: number): number => Math.max(1, Math.round(value));
+
+const getEventDurationUnits = (event: ScheduledEvent, horizonMonths: number): number => {
+  if (event.frequency === 'one_time') {
+    return 1;
+  }
+
+  if (event.endMonthIndex === undefined) {
+    return event.frequency === 'yearly' ? Math.max(1, Math.ceil(horizonMonths / 12)) : Math.max(1, horizonMonths);
+  }
+
+  const spanMonths = Math.max(1, event.endMonthIndex - event.startMonthIndex + 1);
+  return event.frequency === 'yearly' ? Math.max(1, Math.ceil(spanMonths / 12)) : spanMonths;
+};
+
+const withEventDurationUnits = (
+  event: ScheduledEvent,
+  durationUnits: number,
+  frequencyOverride?: ScheduledEvent['frequency'],
+): ScheduledEvent => {
+  const frequency = frequencyOverride ?? event.frequency;
+  const start = toNonNegativeInt(event.startMonthIndex);
+  const units = toPositiveInt(durationUnits);
+
+  if (frequency === 'one_time') {
+    const oneTimeMonthIndex = toNonNegativeInt(event.oneTimeMonthIndex ?? start);
+    return {
+      ...event,
+      frequency,
+      startMonthIndex: oneTimeMonthIndex,
+      oneTimeMonthIndex,
+      endMonthIndex: oneTimeMonthIndex,
+    };
+  }
+
+  const spanMonths = frequency === 'yearly' ? units * 12 : units;
+
+  return {
+    ...event,
+    frequency,
+    startMonthIndex: start,
+    endMonthIndex: start + spanMonths - 1,
+  };
+};
+
+const withEventFrequency = (
+  event: ScheduledEvent,
+  nextFrequency: ScheduledEvent['frequency'],
+  horizonMonths: number,
+): ScheduledEvent => {
+  if (event.frequency === nextFrequency) {
+    return event;
+  }
+
+  if (nextFrequency === 'one_time') {
+    const occurrenceMonth = toNonNegativeInt(event.startMonthIndex);
+    return {
+      ...event,
+      frequency: 'one_time',
+      startMonthIndex: occurrenceMonth,
+      oneTimeMonthIndex: occurrenceMonth,
+      endMonthIndex: occurrenceMonth,
+    };
+  }
+
+  const currentDurationMonths =
+    event.frequency === 'yearly'
+      ? getEventDurationUnits(event, horizonMonths) * 12
+      : getEventDurationUnits(event, horizonMonths);
+
+  const nextDurationUnits =
+    nextFrequency === 'yearly'
+      ? Math.max(1, Math.ceil(currentDurationMonths / 12))
+      : Math.max(1, currentDurationMonths);
+
+  return withEventDurationUnits(
+    {
+      ...event,
+      frequency: nextFrequency,
+      monthOfYear: event.monthOfYear ?? 1,
+      startMonthIndex: toNonNegativeInt(event.startMonthIndex),
+    },
+    nextDurationUnits,
+    nextFrequency,
+  );
+};
 
 const toPercentValue = (amount: number, income: number): number => {
   if (income <= 0) {
@@ -453,6 +541,7 @@ function App() {
   };
 
   const residualModeLabel = state.bucketMode === 'amount' ? 'Bucket target ($)' : 'Bucket target (% of income)';
+  const projectionHorizonMonths = Math.max(1, state.projectionYears * 12);
   const selectedAccountName = accountLookup.get(selectedAccountId)?.name ?? 'Selected Account';
 
   return (
@@ -851,8 +940,11 @@ function App() {
                             value={eventItem.frequency}
                             onChange={(event) =>
                               updateEvent(eventItem.id, (prev) => ({
-                                ...prev,
-                                frequency: event.target.value as ScheduledEvent['frequency'],
+                                ...withEventFrequency(
+                                  prev,
+                                  event.target.value as ScheduledEvent['frequency'],
+                                  projectionHorizonMonths,
+                                ),
                               }))
                             }
                           >
@@ -882,55 +974,70 @@ function App() {
                         ) : null}
                         {eventItem.frequency === 'one_time' ? (
                           <label className="text-xs uppercase tracking-wide text-slate-400">
-                            One Time Month Index
+                            Occurs After (Months)
                             <input
-                              aria-label={`One Time Month Index ${eventItem.id}`}
+                              aria-label={`Occurs After ${eventItem.id}`}
                               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                               type="number"
                               min={0}
                               value={eventItem.oneTimeMonthIndex ?? 0}
                               onChange={(event) =>
                                 updateEvent(eventItem.id, (prev) => ({
-                                  ...prev,
-                                  oneTimeMonthIndex: Math.max(0, Math.round(toNumber(event.target.value))),
+                                  ...withEventDurationUnits(
+                                    {
+                                      ...prev,
+                                      oneTimeMonthIndex: toNonNegativeInt(toNumber(event.target.value)),
+                                    },
+                                    1,
+                                    'one_time',
+                                  ),
                                 }))
                               }
                             />
                           </label>
                         ) : null}
-                        <label className="text-xs uppercase tracking-wide text-slate-400">
-                          Start Month Index
-                          <input
-                            aria-label={`Start Month ${eventItem.id}`}
-                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
-                            type="number"
-                            min={0}
-                            value={eventItem.startMonthIndex}
-                            onChange={(event) =>
-                              updateEvent(eventItem.id, (prev) => ({
-                                ...prev,
-                                startMonthIndex: Math.max(0, Math.round(toNumber(event.target.value))),
-                              }))
-                            }
-                          />
-                        </label>
-                        <label className="text-xs uppercase tracking-wide text-slate-400">
-                          End Month Index
-                          <input
-                            aria-label={`End Month ${eventItem.id}`}
-                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
-                            type="number"
-                            min={0}
-                            value={eventItem.endMonthIndex ?? ''}
-                            onChange={(event) =>
-                              updateEvent(eventItem.id, (prev) => ({
-                                ...prev,
-                                endMonthIndex:
-                                  event.target.value === '' ? undefined : Math.max(0, Math.round(toNumber(event.target.value))),
-                              }))
-                            }
-                          />
-                        </label>
+                        {eventItem.frequency !== 'one_time' ? (
+                          <label className="text-xs uppercase tracking-wide text-slate-400">
+                            Start After (Months)
+                            <input
+                              aria-label={`Start After ${eventItem.id}`}
+                              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
+                              type="number"
+                              min={0}
+                              value={eventItem.startMonthIndex}
+                              onChange={(event) =>
+                                updateEvent(eventItem.id, (prev) => {
+                                  const nextStart = toNonNegativeInt(toNumber(event.target.value));
+                                  const durationUnits = getEventDurationUnits(prev, projectionHorizonMonths);
+                                  return withEventDurationUnits(
+                                    {
+                                      ...prev,
+                                      startMonthIndex: nextStart,
+                                    },
+                                    durationUnits,
+                                  );
+                                })
+                              }
+                            />
+                          </label>
+                        ) : null}
+                        {eventItem.frequency !== 'one_time' ? (
+                          <label className="text-xs uppercase tracking-wide text-slate-400">
+                            {eventItem.frequency === 'yearly' ? 'For (Years)' : 'For (Months)'}
+                            <input
+                              aria-label={`Duration ${eventItem.id}`}
+                              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
+                              type="number"
+                              min={1}
+                              value={getEventDurationUnits(eventItem, projectionHorizonMonths)}
+                              onChange={(event) =>
+                                updateEvent(eventItem.id, (prev) =>
+                                  withEventDurationUnits(prev, toPositiveInt(toNumber(event.target.value))),
+                                )
+                              }
+                            />
+                          </label>
+                        ) : null}
                         <div className="flex items-end justify-end">
                           <button
                             className="rounded-lg border border-rose-800 px-3 py-1.5 text-sm text-rose-300 hover:bg-rose-950/40"
