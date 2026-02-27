@@ -83,12 +83,15 @@ export interface ProjectionOptions {
   startDate?: Date;
 }
 
+const FIXED_ANNUAL_INFLATION_PCT = 5;
+
 export const runProjection = (state: PlannerState, options?: ProjectionOptions): ProjectionResult => {
   const horizonMonths = Math.max(1, Math.round(state.projectionYears * 12));
   const startDate = options?.startDate ?? new Date(new Date().getFullYear(), new Date().getMonth(), 1);
-  const monthlyInflation = annualPctToMonthlyRate(state.annualInflationRatePct);
+  const monthlyInflation = annualPctToMonthlyRate(FIXED_ANNUAL_INFLATION_PCT);
   const monthlyIncomeGrowth = annualPctToMonthlyRate(state.incomeAnnualGrowthPct);
   const warnings = new Set<string>();
+  const debtZeroWarningAccounts = new Set<string>();
 
   const enabledAccounts = state.accounts.filter((account) => account.enabled);
   const rowsByAccount: Record<string, ProjectionRow[]> = {};
@@ -136,11 +139,13 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
     const bucketAccounts = enabledAccounts.filter((account) => account.type === 'bucket');
 
     if (residualBeforeDynamic > 0) {
-      if (state.bucketMode === 'percent_residual') {
-        residualAllocated = residualBeforeDynamic * (clamp(state.bucketValue, 0, 100) / 100);
+      if (state.bucketMode === 'percent_income') {
+        residualAllocated = income * (clamp(state.bucketValue, 0, 100) / 100);
       } else {
-        residualAllocated = Math.min(Math.max(0, state.bucketValue), residualBeforeDynamic);
+        residualAllocated = Math.max(0, state.bucketValue);
       }
+
+      residualAllocated = Math.min(residualAllocated, residualBeforeDynamic);
 
       if (bucketAccounts.length === 0 && residualAllocated > 0) {
         uniqueWarning(warnings, 'Residual allocation requested but there are no enabled bucket accounts.');
@@ -179,11 +184,16 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
         eventDelta,
       );
 
-      if (account.type === 'debt' && startBalance + interestDelta + baseContribution + eventDelta < 0) {
+      if (
+        account.type === 'debt' &&
+        startBalance + interestDelta + baseContribution + eventDelta < 0 &&
+        !debtZeroWarningAccounts.has(account.id)
+      ) {
         uniqueWarning(
           warnings,
           `Debt account "${account.name}" reaches zero before all configured payments/events are applied in ${dateLabel}.`,
         );
+        debtZeroWarningAccounts.add(account.id);
       }
 
       const inflationFactor = Math.pow(1 + monthlyInflation, monthIndex + 1);

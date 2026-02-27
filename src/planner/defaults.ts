@@ -66,7 +66,7 @@ const createTemplateAccounts = (): Account[] => [
 
 export const createDefaultPlannerState = (): PlannerState => ({
   projectionYears: 5,
-  annualInflationRatePct: 3,
+  annualInflationRatePct: 5,
   incomeMonthly: 10000,
   incomeAnnualGrowthPct: 3,
   consumablesMode: 'amount',

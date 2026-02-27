@@ -7,7 +7,6 @@ export const validatePlannerState = (state: PlannerState): string[] => {
 
   const scalarChecks: Array<[string, number]> = [
     ['Projection years', state.projectionYears],
-    ['Annual inflation', state.annualInflationRatePct],
     ['Income monthly', state.incomeMonthly],
     ['Income annual growth', state.incomeAnnualGrowthPct],
     ['Consumables value', state.consumablesValue],
@@ -34,8 +33,8 @@ export const validatePlannerState = (state: PlannerState): string[] => {
     warnings.push('Consumables percent should be between 0 and 100.');
   }
 
-  if (state.bucketMode === 'percent_residual' && (state.bucketValue < 0 || state.bucketValue > 100)) {
-    warnings.push('Bucket percent of residual should be between 0 and 100.');
+  if (state.bucketMode === 'percent_income' && (state.bucketValue < 0 || state.bucketValue > 100)) {
+    warnings.push('Bucket percent of income should be between 0 and 100.');
   }
 
   for (const account of state.accounts) {

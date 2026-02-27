@@ -124,10 +124,11 @@ describe('runProjection', () => {
     expect(final.endBalance).toBe(90000);
   });
 
-  it('allocates residual to bucket accounts in percent and amount modes', () => {
+  it('allocates bucket targets in percent-of-income and amount modes with residual cap', () => {
     const buildState = (bucketMode: PlannerState['bucketMode'], bucketValue: number): PlannerState => ({
       ...baseState(),
       incomeMonthly: 1000,
+      billsMonthly: 900,
       bucketMode,
       bucketValue,
       accounts: [
@@ -154,16 +155,16 @@ describe('runProjection', () => {
       ],
     });
 
-    const percentResult = runProjection(buildState('percent_residual', 50), { startDate });
+    const percentResult = runProjection(buildState('percent_income', 50), { startDate });
     const amountResult = runProjection(buildState('amount', 300), { startDate });
 
-    expect(percentResult.rowsByAccount['bucket-1'][0].contributionOrPayment).toBe(250);
-    expect(percentResult.rowsByAccount['bucket-2'][0].contributionOrPayment).toBe(250);
-    expect(amountResult.rowsByAccount['bucket-1'][0].contributionOrPayment).toBe(150);
-    expect(amountResult.rowsByAccount['bucket-2'][0].contributionOrPayment).toBe(150);
+    expect(percentResult.rowsByAccount['bucket-1'][0].contributionOrPayment).toBe(50);
+    expect(percentResult.rowsByAccount['bucket-2'][0].contributionOrPayment).toBe(50);
+    expect(amountResult.rowsByAccount['bucket-1'][0].contributionOrPayment).toBe(50);
+    expect(amountResult.rowsByAccount['bucket-2'][0].contributionOrPayment).toBe(50);
   });
 
-  it('calculates inflation-adjusted balances', () => {
+  it('calculates inflation-adjusted balances using fixed 5% inflation', () => {
     const state = baseState();
     state.annualInflationRatePct = 12;
     state.accounts = [
@@ -181,8 +182,30 @@ describe('runProjection', () => {
 
     const result = runProjection(state, { startDate });
     const firstRow = result.rowsByAccount['asset-1'][0];
-    const monthlyInflation = Math.pow(1 + 0.12, 1 / 12) - 1;
+    const monthlyInflation = Math.pow(1 + 0.05, 1 / 12) - 1;
 
     approx(firstRow.endBalanceReal, 1200 / (1 + monthlyInflation), 0.0001);
+  });
+
+  it('emits debt-zero warning once per account using first relevant date', () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'debt-1',
+        name: 'HELOC',
+        type: 'debt',
+        startingBalance: 100,
+        annualRatePct: 0,
+        monthlyContribution: 0,
+        monthlyPayment: 100,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+    const matches = result.warnings.filter((warning) => warning.includes('Debt account "HELOC"'));
+
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toContain('2026-02');
   });
 });

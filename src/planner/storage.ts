@@ -25,6 +25,58 @@ const isPlannerState = (value: unknown): value is PlannerState => {
   return true;
 };
 
+const finiteOr = (value: unknown, fallback: number): number =>
+  typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+
+const normalizeBucketMode = (value: unknown): PlannerState['bucketMode'] => {
+  if (value === 'amount' || value === 'percent_income') {
+    return value;
+  }
+
+  if (value === 'percent_residual') {
+    return 'percent_income';
+  }
+
+  return 'amount';
+};
+
+const normalizePlannerState = (state: PlannerState): PlannerState => {
+  const defaults = createDefaultPlannerState();
+
+  return {
+    projectionYears: Math.max(1, Math.round(finiteOr(state.projectionYears, defaults.projectionYears))),
+    annualInflationRatePct: finiteOr(state.annualInflationRatePct, defaults.annualInflationRatePct),
+    incomeMonthly: finiteOr(state.incomeMonthly, defaults.incomeMonthly),
+    incomeAnnualGrowthPct: finiteOr(state.incomeAnnualGrowthPct, defaults.incomeAnnualGrowthPct),
+    consumablesMode: state.consumablesMode === 'percent_income' ? 'percent_income' : 'amount',
+    consumablesValue: finiteOr(state.consumablesValue, defaults.consumablesValue),
+    billsMonthly: finiteOr(state.billsMonthly, defaults.billsMonthly),
+    tithingPct: finiteOr(state.tithingPct, defaults.tithingPct),
+    bucketMode: normalizeBucketMode((state as unknown as { bucketMode?: unknown }).bucketMode),
+    bucketValue: finiteOr(state.bucketValue, defaults.bucketValue),
+    accounts: state.accounts.map((account) => ({
+      ...account,
+      name: typeof account.name === 'string' ? account.name : 'Account',
+      startingBalance: finiteOr(account.startingBalance, 0),
+      annualRatePct: finiteOr(account.annualRatePct, 0),
+      monthlyContribution: finiteOr(account.monthlyContribution, 0),
+      monthlyPayment: finiteOr(account.monthlyPayment, 0),
+      enabled: Boolean(account.enabled),
+    })),
+    events: state.events.map((event) => ({
+      ...event,
+      name: typeof event.name === 'string' ? event.name : 'Event',
+      amount: finiteOr(event.amount, 0),
+      monthOfYear: event.monthOfYear === undefined ? undefined : Math.max(1, Math.min(12, Math.round(finiteOr(event.monthOfYear, 1)))),
+      oneTimeMonthIndex:
+        event.oneTimeMonthIndex === undefined ? undefined : Math.max(0, Math.round(finiteOr(event.oneTimeMonthIndex, 0))),
+      startMonthIndex: Math.max(0, Math.round(finiteOr(event.startMonthIndex, 0))),
+      endMonthIndex:
+        event.endMonthIndex === undefined ? undefined : Math.max(0, Math.round(finiteOr(event.endMonthIndex, 0))),
+    })),
+  };
+};
+
 export const getStorageKey = (): string => STORAGE_KEY;
 
 export const loadPlannerState = (): PlannerState => {
@@ -43,7 +95,7 @@ export const loadPlannerState = (): PlannerState => {
       return fallback;
     }
 
-    return parsed.state;
+    return normalizePlannerState(parsed.state);
   } catch {
     return fallback;
   }
@@ -64,7 +116,7 @@ export const exportPlannerState = (state: PlannerState): string =>
     {
       schemaVersion: SCHEMA_VERSION,
       exportedAt: new Date().toISOString(),
-      state,
+      state: normalizePlannerState(state),
     },
     null,
     2,
@@ -77,5 +129,5 @@ export const importPlannerState = (raw: string): PlannerState => {
     throw new Error('Invalid planner JSON schema.');
   }
 
-  return parsed.state;
+  return normalizePlannerState(parsed.state);
 };

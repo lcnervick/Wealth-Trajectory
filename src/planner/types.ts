@@ -1,5 +1,5 @@
 export type ConsumablesMode = 'amount' | 'percent_income';
-export type BucketMode = 'amount' | 'percent_residual';
+export type BucketMode = 'amount' | 'percent_income';
 export type AccountType = 'debt' | 'asset' | 'bucket';
 export type EventKind = 'credit' | 'debit';
 export type EventFrequency = 'monthly' | 'yearly' | 'one_time';

@@ -11,7 +11,7 @@ const sampleState: PlannerState = {
   consumablesValue: 3000,
   billsMonthly: 2200,
   tithingPct: 10,
-  bucketMode: 'percent_residual',
+  bucketMode: 'percent_income',
   bucketValue: 50,
   accounts: [
     {
@@ -46,5 +46,19 @@ describe('storage import/export', () => {
     const imported = importPlannerState(exported);
 
     expect(imported).toEqual(sampleState);
+  });
+
+  it('normalizes legacy percent_residual bucket mode on import', () => {
+    const raw = JSON.stringify({
+      schemaVersion: 1,
+      state: {
+        ...sampleState,
+        bucketMode: 'percent_residual',
+      },
+    });
+
+    const imported = importPlannerState(raw);
+
+    expect(imported.bucketMode).toBe('percent_income');
   });
 });

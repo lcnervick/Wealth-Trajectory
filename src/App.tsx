@@ -1,11 +1,11 @@
 
-import { useEffect, useMemo, useState } from 'react';
-import type { ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ChangeEvent, DragEvent } from 'react';
 import { createDefaultPlannerState } from './planner/defaults';
 import { clampPercent, formatCurrency, formatNumber, formatPercent, toNumber } from './planner/format';
 import { getAccountEndBalances, getAccountRows, runProjection } from './planner/projection';
 import { exportPlannerState, importPlannerState, loadPlannerState, savePlannerState } from './planner/storage';
-import type { Account, PlannerState, ScheduledEvent } from './planner/types';
+import type { Account, BucketMode, ConsumablesMode, PlannerState, ScheduledEvent } from './planner/types';
 import { uid } from './planner/uid';
 import { validatePlannerState } from './planner/validation';
 
@@ -53,10 +53,84 @@ const createEvent = (targetAccountId: string): ScheduledEvent => ({
   endMonthIndex: undefined,
 });
 
+const toPercentValue = (amount: number, income: number): number => {
+  if (income <= 0) {
+    return 0;
+  }
+
+  return clampPercent((amount / income) * 100);
+};
+
+const toAmountValue = (percent: number, income: number): number => income * (clampPercent(percent) / 100);
+
+const getMonthlyAmount = (account: Account): number =>
+  account.type === 'debt' ? account.monthlyPayment : account.monthlyContribution;
+
+const withMonthlyAmount = (account: Account, amount: number): Account => {
+  if (account.type === 'debt') {
+    return {
+      ...account,
+      monthlyPayment: amount,
+      monthlyContribution: 0,
+    };
+  }
+
+  return {
+    ...account,
+    monthlyContribution: amount,
+    monthlyPayment: 0,
+  };
+};
+
+const withAccountType = (account: Account, nextType: Account['type']): Account => {
+  const currentAmount = getMonthlyAmount(account);
+
+  if (nextType === 'debt') {
+    return {
+      ...account,
+      type: nextType,
+      monthlyPayment: currentAmount,
+      monthlyContribution: 0,
+    };
+  }
+
+  return {
+    ...account,
+    type: nextType,
+    monthlyContribution: currentAmount,
+    monthlyPayment: 0,
+  };
+};
+
+const reorderById = <T extends { id: string }>(items: T[], sourceId: string, targetId: string): T[] => {
+  const sourceIndex = items.findIndex((item) => item.id === sourceId);
+  const targetIndex = items.findIndex((item) => item.id === targetId);
+
+  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) {
+    return items;
+  }
+
+  const copy = [...items];
+  const [moved] = copy.splice(sourceIndex, 1);
+  copy.splice(targetIndex, 0, moved);
+  return copy;
+};
+
+interface PopoverPosition {
+  left: number;
+  top: number;
+}
+
 function App() {
   const [state, setState] = useState<PlannerState>(() => loadPlannerState());
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [importError, setImportError] = useState<string>('');
+  const [draggedAccountId, setDraggedAccountId] = useState<string>('');
+  const [dropTargetAccountId, setDropTargetAccountId] = useState<string>('');
+  const [openMenuAccountId, setOpenMenuAccountId] = useState<string>('');
+  const [menuPosition, setMenuPosition] = useState<PopoverPosition>({ left: 8, top: 8 });
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const projection = useMemo(() => runProjection(state), [state]);
 
@@ -69,6 +143,12 @@ function App() {
     const enabledIds = endBalances.map((item) => item.accountId);
     setSelectedAccountId((current) => ensureSelection(current, enabledIds));
   }, [endBalances]);
+
+  useEffect(() => {
+    if (openMenuAccountId && !state.accounts.some((account) => account.id === openMenuAccountId)) {
+      closeMenu();
+    }
+  }, [openMenuAccountId, state.accounts]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -135,8 +215,110 @@ function App() {
   const updateEvent = (id: string, updater: (event: ScheduledEvent) => ScheduledEvent): void => {
     updateState((prev) => ({
       ...prev,
-      events: prev.events.map((event) => (event.id === id ? updater(event) : event)),
+      events: prev.events.map((eventItem) => (eventItem.id === id ? updater(eventItem) : eventItem)),
     }));
+  };
+
+  const switchConsumablesMode = (nextMode: ConsumablesMode): void => {
+    updateState((prev) => {
+      if (prev.consumablesMode === nextMode) {
+        return prev;
+      }
+
+      const nextValue =
+        nextMode === 'percent_income'
+          ? toPercentValue(prev.consumablesValue, prev.incomeMonthly)
+          : toAmountValue(prev.consumablesValue, prev.incomeMonthly);
+
+      return {
+        ...prev,
+        consumablesMode: nextMode,
+        consumablesValue: nextValue,
+      };
+    });
+  };
+
+  const switchBucketMode = (nextMode: BucketMode): void => {
+    updateState((prev) => {
+      if (prev.bucketMode === nextMode) {
+        return prev;
+      }
+
+      const nextValue =
+        nextMode === 'percent_income'
+          ? toPercentValue(prev.bucketValue, prev.incomeMonthly)
+          : toAmountValue(prev.bucketValue, prev.incomeMonthly);
+
+      return {
+        ...prev,
+        bucketMode: nextMode,
+        bucketValue: nextValue,
+      };
+    });
+  };
+
+  const closeMenu = (): void => {
+    setOpenMenuAccountId('');
+  };
+
+  useEffect(() => {
+    if (!openMenuAccountId) {
+      return;
+    }
+
+    const onPointerDown = (event: MouseEvent): void => {
+      const target = event.target as Node;
+      const button = menuButtonRefs.current[openMenuAccountId];
+
+      if (menuRef.current?.contains(target) || button?.contains(target)) {
+        return;
+      }
+
+      closeMenu();
+    };
+
+    const onEscape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        closeMenu();
+      }
+    };
+
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onEscape);
+
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onEscape);
+    };
+  }, [openMenuAccountId]);
+
+  const toggleAccountMenu = (accountId: string): void => {
+    if (openMenuAccountId === accountId) {
+      closeMenu();
+      return;
+    }
+
+    const anchor = menuButtonRefs.current[accountId];
+    if (!anchor) {
+      return;
+    }
+
+    const rect = anchor.getBoundingClientRect();
+    const menuWidth = 224;
+    const menuHeight = 250;
+    const margin = 8;
+
+    const preferredLeft = rect.right - menuWidth;
+    const preferredTop = rect.bottom + margin;
+
+    const left = Math.min(Math.max(preferredLeft, margin), window.innerWidth - menuWidth - margin);
+    const top =
+      preferredTop + menuHeight > window.innerHeight
+        ? Math.max(rect.top - menuHeight - margin, margin)
+        : preferredTop;
+
+    setMenuPosition({ left, top });
+    setOpenMenuAccountId(accountId);
   };
 
   const onImportFile = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
@@ -175,12 +357,76 @@ function App() {
     setImportError('');
   };
 
-  const residualModeLabel = state.bucketMode === 'amount' ? 'Residual $ Allocated' : 'Residual % Allocated';
+  const onDragStart = (event: DragEvent<HTMLButtonElement>, accountId: string): void => {
+    closeMenu();
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', accountId);
+    setDraggedAccountId(accountId);
+  };
+
+  const onDragOver = (event: DragEvent<HTMLDivElement>, accountId: string): void => {
+    event.preventDefault();
+    setDropTargetAccountId(accountId);
+  };
+
+  const onDragLeave = (accountId: string): void => {
+    if (dropTargetAccountId === accountId) {
+      setDropTargetAccountId('');
+    }
+  };
+
+  const onDrop = (event: DragEvent<HTMLDivElement>, targetId: string): void => {
+    event.preventDefault();
+    const sourceId = draggedAccountId || event.dataTransfer.getData('text/plain');
+
+    if (!sourceId || sourceId === targetId) {
+      setDraggedAccountId('');
+      setDropTargetAccountId('');
+      return;
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      accounts: reorderById(prev.accounts, sourceId, targetId),
+    }));
+
+    setDraggedAccountId('');
+    setDropTargetAccountId('');
+  };
+
+  const onDragEnd = (): void => {
+    setDraggedAccountId('');
+    setDropTargetAccountId('');
+  };
+
+  const moveAccountByOffset = (accountId: string, offset: number): void => {
+    updateState((prev) => {
+      const index = prev.accounts.findIndex((account) => account.id === accountId);
+      if (index < 0) {
+        return prev;
+      }
+
+      const targetIndex = index + offset;
+      if (targetIndex < 0 || targetIndex >= prev.accounts.length) {
+        return prev;
+      }
+
+      const accounts = [...prev.accounts];
+      const [moved] = accounts.splice(index, 1);
+      accounts.splice(targetIndex, 0, moved);
+      return {
+        ...prev,
+        accounts,
+      };
+    });
+  };
+
+  const residualModeLabel = state.bucketMode === 'amount' ? 'Bucket target ($)' : 'Bucket target (% of income)';
   const selectedAccountName = accountLookup.get(selectedAccountId)?.name ?? 'Selected Account';
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
-      <div className="mx-auto max-w-[1500px] p-4 md:p-6">
+      <div className="mx-auto max-w-[1550px] p-4 md:p-6">
         <header className="mb-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
           <h1 className="text-2xl font-semibold tracking-tight">Wealth Trajectory Planner</h1>
           <p className="mt-2 text-sm text-slate-300">
@@ -190,38 +436,6 @@ function App() {
 
         <section className="grid gap-5 xl:grid-cols-[2fr_1fr]">
           <div className="space-y-5">
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
-              <h2 className="mb-3 text-lg font-medium">Global Assumptions</h2>
-              <div className="grid gap-3 md:grid-cols-2">
-                <label className="text-sm">
-                  Projection Years
-                  <input
-                    aria-label="Projection Years"
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
-                    type="number"
-                    min={1}
-                    value={state.projectionYears}
-                    onChange={(event) =>
-                      updateState((prev) => ({ ...prev, projectionYears: Math.max(1, Math.round(toNumber(event.target.value))) }))
-                    }
-                  />
-                </label>
-                <label className="text-sm">
-                  Annual Inflation %
-                  <input
-                    aria-label="Annual Inflation %"
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
-                    type="number"
-                    step="0.01"
-                    value={state.annualInflationRatePct}
-                    onChange={(event) =>
-                      updateState((prev) => ({ ...prev, annualInflationRatePct: toNumber(event.target.value) }))
-                    }
-                  />
-                </label>
-              </div>
-            </div>
-
             <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <h2 className="mb-3 text-lg font-medium">Cash Flow Inputs</h2>
               <div className="grid gap-3 md:grid-cols-2">
@@ -246,42 +460,6 @@ function App() {
                     value={state.incomeAnnualGrowthPct}
                     onChange={(event) =>
                       updateState((prev) => ({ ...prev, incomeAnnualGrowthPct: toNumber(event.target.value) }))
-                    }
-                  />
-                </label>
-                <label className="text-sm">
-                  Consumables Mode
-                  <select
-                    aria-label="Consumables Mode"
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
-                    value={state.consumablesMode}
-                    onChange={(event) =>
-                      updateState((prev) => ({
-                        ...prev,
-                        consumablesMode: event.target.value as PlannerState['consumablesMode'],
-                      }))
-                    }
-                  >
-                    <option value="amount">Amount ($)</option>
-                    <option value="percent_income">Percent Income (%)</option>
-                  </select>
-                </label>
-                <label className="text-sm">
-                  Consumables Value
-                  <input
-                    aria-label="Consumables Value"
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
-                    type="number"
-                    step="0.01"
-                    value={state.consumablesValue}
-                    onChange={(event) =>
-                      updateState((prev) => ({
-                        ...prev,
-                        consumablesValue:
-                          prev.consumablesMode === 'percent_income'
-                            ? clampPercent(toNumber(event.target.value))
-                            : toNumber(event.target.value),
-                      }))
                     }
                   />
                 </label>
@@ -311,44 +489,36 @@ function App() {
                     }
                   />
                 </label>
-                <label className="text-sm">
-                  Growth Bucket Mode
-                  <select
-                    aria-label="Growth Bucket Mode"
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
-                    value={state.bucketMode}
-                    onChange={(event) =>
-                      updateState((prev) => ({
-                        ...prev,
-                        bucketMode: event.target.value as PlannerState['bucketMode'],
-                      }))
-                    }
-                  >
-                    <option value="amount">Amount ($)</option>
-                    <option value="percent_residual">Percent Residual (%)</option>
-                  </select>
-                </label>
-                <label className="text-sm">
-                  Growth Bucket Value
-                  <input
-                    aria-label="Growth Bucket Value"
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
-                    type="number"
-                    step="0.01"
-                    value={state.bucketValue}
-                    onChange={(event) =>
-                      updateState((prev) => ({
-                        ...prev,
-                        bucketValue:
-                          prev.bucketMode === 'percent_residual'
-                            ? clampPercent(toNumber(event.target.value))
-                            : toNumber(event.target.value),
-                      }))
-                    }
-                  />
-                </label>
+              </div>
+
+              <div className="mt-3 space-y-3">
+                <ValueModeField
+                  label="Consumables"
+                  value={state.consumablesValue}
+                  mode={state.consumablesMode}
+                  onValueChange={(value) =>
+                    updateState((prev) => ({
+                      ...prev,
+                      consumablesValue: prev.consumablesMode === 'percent_income' ? clampPercent(value) : value,
+                    }))
+                  }
+                  onModeChange={switchConsumablesMode}
+                />
+                <ValueModeField
+                  label="Growth Bucket"
+                  value={state.bucketValue}
+                  mode={state.bucketMode}
+                  onValueChange={(value) =>
+                    updateState((prev) => ({
+                      ...prev,
+                      bucketValue: prev.bucketMode === 'percent_income' ? clampPercent(value) : value,
+                    }))
+                  }
+                  onModeChange={switchBucketMode}
+                />
               </div>
             </div>
+
             <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="text-lg font-medium">Accounts</h2>
@@ -361,120 +531,180 @@ function App() {
                 </button>
               </div>
 
-              <div className="space-y-3">
-                {state.accounts.map((account) => (
-                  <div key={account.id} className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-                    <div className="grid gap-3 md:grid-cols-4">
-                      <label className="text-xs uppercase tracking-wide text-slate-400">
-                        Name
-                        <input
-                          aria-label={`Account Name ${account.id}`}
-                          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
-                          value={account.name}
-                          onChange={(event) => updateAccount(account.id, (prev) => ({ ...prev, name: event.target.value }))}
-                        />
-                      </label>
-                      <label className="text-xs uppercase tracking-wide text-slate-400">
-                        Type
-                        <select
-                          aria-label={`Account Type ${account.id}`}
-                          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
-                          value={account.type}
-                          onChange={(event) =>
-                            updateAccount(account.id, (prev) => ({
-                              ...prev,
-                              type: event.target.value as Account['type'],
-                            }))
-                          }
-                        >
-                          <option value="debt">Debt</option>
-                          <option value="asset">Asset</option>
-                          <option value="bucket">Bucket</option>
-                        </select>
-                      </label>
-                      <label className="text-xs uppercase tracking-wide text-slate-400">
-                        Starting Balance
-                        <input
-                          aria-label={`Starting Balance ${account.id}`}
-                          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
-                          type="number"
-                          step="0.01"
-                          value={account.startingBalance}
-                          onChange={(event) =>
-                            updateAccount(account.id, (prev) => ({ ...prev, startingBalance: toNumber(event.target.value) }))
-                          }
-                        />
-                      </label>
-                      <label className="text-xs uppercase tracking-wide text-slate-400">
-                        Annual Rate %
-                        <input
-                          aria-label={`Annual Rate ${account.id}`}
-                          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
-                          type="number"
-                          step="0.01"
-                          value={account.annualRatePct}
-                          onChange={(event) =>
-                            updateAccount(account.id, (prev) => ({ ...prev, annualRatePct: toNumber(event.target.value) }))
-                          }
-                        />
-                      </label>
-                      <label className="text-xs uppercase tracking-wide text-slate-400">
-                        Monthly Contribution
-                        <input
-                          aria-label={`Monthly Contribution ${account.id}`}
-                          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
-                          type="number"
-                          step="0.01"
-                          value={account.monthlyContribution}
-                          onChange={(event) =>
-                            updateAccount(account.id, (prev) => ({ ...prev, monthlyContribution: toNumber(event.target.value) }))
-                          }
-                        />
-                      </label>
-                      <label className="text-xs uppercase tracking-wide text-slate-400">
-                        Monthly Payment
-                        <input
-                          aria-label={`Monthly Payment ${account.id}`}
-                          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
-                          type="number"
-                          step="0.01"
-                          value={account.monthlyPayment}
-                          onChange={(event) =>
-                            updateAccount(account.id, (prev) => ({ ...prev, monthlyPayment: toNumber(event.target.value) }))
-                          }
-                        />
-                      </label>
-                      <label className="flex items-center gap-2 text-xs uppercase tracking-wide text-slate-400">
-                        <input
-                          aria-label={`Enabled ${account.id}`}
-                          type="checkbox"
-                          checked={account.enabled}
-                          onChange={(event) =>
-                            updateAccount(account.id, (prev) => ({ ...prev, enabled: event.target.checked }))
-                          }
-                        />
-                        Enabled
-                      </label>
-                      <div className="flex items-end justify-end">
+              <div className="space-y-2 overflow-x-auto">
+                {state.accounts.map((account) => {
+                  const amount = getMonthlyAmount(account);
+                  const isDropTarget = dropTargetAccountId === account.id && draggedAccountId !== account.id;
+
+                  return (
+                    <div
+                      key={account.id}
+                      data-testid={`account-row-${account.id}`}
+                      onDragOver={(event) => onDragOver(event, account.id)}
+                      onDragLeave={() => onDragLeave(account.id)}
+                      onDrop={(event) => onDrop(event, account.id)}
+                      className={`rounded-xl border bg-slate-950/60 p-2 ${
+                        isDropTarget ? 'border-cyan-400' : 'border-slate-800'
+                      }`}
+                    >
+                      <div className="grid min-w-[980px] grid-cols-[auto_minmax(200px,1fr)_150px_130px_150px_auto] items-end gap-2">
                         <button
-                          className="rounded-lg border border-rose-800 px-3 py-1.5 text-sm text-rose-300 hover:bg-rose-950/40"
+                          aria-label={`Drag ${account.name}`}
                           type="button"
-                          onClick={() =>
-                            updateState((prev) => ({
-                              ...prev,
-                              accounts: prev.accounts.filter((item) => item.id !== account.id),
-                              events: prev.events.filter((eventItem) => eventItem.targetAccountId !== account.id),
-                            }))
-                          }
+                          draggable
+                          onDragStart={(event) => onDragStart(event, account.id)}
+                          onDragEnd={onDragEnd}
+                          className="rounded-lg px-2 py-2 text-sm text-slate-300 hover:bg-slate-800"
                         >
-                          Delete
+                          ::
                         </button>
+                        <label className="text-xs uppercase tracking-wide text-slate-400">
+                          Name
+                          <input
+                            aria-label={`Account Name ${account.id}`}
+                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"
+                            value={account.name}
+                            onChange={(event) => updateAccount(account.id, (prev) => ({ ...prev, name: event.target.value }))}
+                          />
+                        </label>
+                        <label className="text-xs uppercase tracking-wide text-slate-400">
+                          Starting Balance
+                          <input
+                            aria-label={`Starting Balance ${account.id}`}
+                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"
+                            type="number"
+                            step="0.01"
+                            value={account.startingBalance}
+                            onChange={(event) =>
+                              updateAccount(account.id, (prev) => ({ ...prev, startingBalance: toNumber(event.target.value) }))
+                            }
+                          />
+                        </label>
+                        <label className="text-xs uppercase tracking-wide text-slate-400">
+                          Annual Rate %
+                          <input
+                            aria-label={`Annual Rate ${account.id}`}
+                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"
+                            type="number"
+                            step="0.01"
+                            value={account.annualRatePct}
+                            onChange={(event) =>
+                              updateAccount(account.id, (prev) => ({ ...prev, annualRatePct: toNumber(event.target.value) }))
+                            }
+                          />
+                        </label>
+                        <label className="text-xs uppercase tracking-wide text-slate-400">
+                          Monthly Amount
+                          <input
+                            aria-label={`Monthly Amount ${account.id}`}
+                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"
+                            type="number"
+                            step="0.01"
+                            value={amount}
+                            onChange={(event) =>
+                              updateAccount(account.id, (prev) => withMonthlyAmount(prev, toNumber(event.target.value)))
+                            }
+                          />
+                        </label>
+
+                        <div className="relative mb-0.5">
+                          <button
+                            aria-label={`Account Actions ${account.id}`}
+                            type="button"
+                            ref={(node) => {
+                              menuButtonRefs.current[account.id] = node;
+                            }}
+                            onClick={() => toggleAccountMenu(account.id)}
+                            className="rounded-lg border border-slate-700 px-3 pb-3 text-center text-sm text-slate-300 hover:bg-slate-800"
+                          >
+                            <span className="flex flex-col items-center leading-[0.45rem]">
+                              <span>.</span>
+                              <span>.</span>
+                              <span>.</span>
+                            </span>
+                          </button>
+                          {openMenuAccountId === account.id ? (
+                            <div
+                              ref={menuRef}
+                              style={{ left: menuPosition.left, top: menuPosition.top }}
+                              className="fixed z-50 w-56 rounded-lg border border-slate-700 bg-slate-900 p-3 shadow-xl"
+                            >
+                            <label className="block text-xs uppercase tracking-wide text-slate-400">
+                              Type
+                              <select
+                                aria-label={`Account Type ${account.id}`}
+                                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                value={account.type}
+                                onChange={(event) =>
+                                  updateAccount(account.id, (prev) => withAccountType(prev, event.target.value as Account['type']))
+                                }
+                              >
+                                <option value="debt">Debt</option>
+                                <option value="asset">Asset</option>
+                                <option value="bucket">Bucket</option>
+                              </select>
+                            </label>
+
+                            <label className="mt-3 flex items-center gap-2 text-sm text-slate-200">
+                              <input
+                                aria-label={`Enabled ${account.id}`}
+                                type="checkbox"
+                                checked={account.enabled}
+                                onChange={(event) =>
+                                  updateAccount(account.id, (prev) => ({ ...prev, enabled: event.target.checked }))
+                                }
+                              />
+                              Enabled
+                            </label>
+
+                            <div className="mt-3 grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                aria-label={`Move Up ${account.id}`}
+                                className="rounded-lg border border-slate-700 px-2 py-1.5 text-xs hover:bg-slate-800"
+                                onClick={() => {
+                                  moveAccountByOffset(account.id, -1);
+                                  closeMenu();
+                                }}
+                              >
+                                Move Up
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Move Down ${account.id}`}
+                                className="rounded-lg border border-slate-700 px-2 py-1.5 text-xs hover:bg-slate-800"
+                                onClick={() => {
+                                  moveAccountByOffset(account.id, 1);
+                                  closeMenu();
+                                }}
+                              >
+                                Move Down
+                              </button>
+                            </div>
+
+                            <button
+                              type="button"
+                              className="mt-3 w-full rounded-lg border border-rose-800 px-2 py-1.5 text-sm text-rose-300 hover:bg-rose-950/40"
+                              onClick={() =>
+                                updateState((prev) => ({
+                                  ...prev,
+                                  accounts: prev.accounts.filter((item) => item.id !== account.id),
+                                  events: prev.events.filter((eventItem) => eventItem.targetAccountId !== account.id),
+                                }))
+                              }
+                            >
+                              Delete
+                            </button>
+                            </div>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
+
             <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="text-lg font-medium">Scheduled Events</h2>
@@ -634,7 +864,8 @@ function App() {
                             onChange={(event) =>
                               updateEvent(eventItem.id, (prev) => ({
                                 ...prev,
-                                endMonthIndex: event.target.value === '' ? undefined : Math.max(0, Math.round(toNumber(event.target.value))),
+                                endMonthIndex:
+                                  event.target.value === '' ? undefined : Math.max(0, Math.round(toNumber(event.target.value))),
                               }))
                             }
                           />
@@ -659,35 +890,27 @@ function App() {
                 </div>
               )}
             </div>
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
-              <h2 className="mb-3 text-lg font-medium">Persistence</h2>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  className="rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800"
-                  onClick={downloadExport}
-                >
-                  Export JSON
-                </button>
-                <label className="cursor-pointer rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800">
-                  Import JSON
-                  <input className="hidden" type="file" accept="application/json" onChange={onImportFile} />
-                </label>
-                <button
-                  type="button"
-                  className="rounded-lg border border-amber-700 px-3 py-1.5 text-sm text-amber-300 hover:bg-amber-950/30"
-                  onClick={resetDefaults}
-                >
-                  Reset Defaults
-                </button>
-              </div>
-              {importError ? <p className="mt-2 text-sm text-rose-300">{importError}</p> : null}
-            </div>
+
           </div>
 
           <aside className="space-y-5">
             <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
-              <h2 className="mb-2 text-lg font-medium">End Balances ({state.projectionYears}y)</h2>
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <h2 className="text-lg font-medium">End Balances ({state.projectionYears}y)</h2>
+                <label className="text-xs uppercase tracking-wide text-slate-400">
+                  Years
+                  <input
+                    aria-label="Projection Years"
+                    className="mt-1 w-24 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                    type="number"
+                    min={1}
+                    value={state.projectionYears}
+                    onChange={(event) =>
+                      updateState((prev) => ({ ...prev, projectionYears: Math.max(1, Math.round(toNumber(event.target.value))) }))
+                    }
+                  />
+                </label>
+              </div>
               <p className="mb-3 text-xs text-slate-400">Click one balance to view detailed monthly table/metrics below.</p>
               <div className="space-y-2">
                 {endBalances.map((item) => {
@@ -722,6 +945,7 @@ function App() {
               <h2 className="mb-2 text-lg font-medium">Assumptions</h2>
               <ul className="space-y-1 text-sm text-slate-300">
                 <li>Monthly compounding and cash-flow simulation.</li>
+                <li>Inflation fixed at 5%.</li>
                 <li>Debt balances are positive amounts owed.</li>
                 <li>Debt credits reduce debt and are floored at $0.</li>
                 <li>{residualModeLabel}: {state.bucketMode === 'amount' ? formatCurrency(state.bucketValue) : formatPercent(state.bucketValue)}</li>
@@ -740,6 +964,7 @@ function App() {
             ) : null}
           </aside>
         </section>
+
         <section className="mt-5 rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
           <h2 className="text-lg font-medium">{selectedAccountName} Monthly Metrics</h2>
           <div className="mt-3 grid gap-3 md:grid-cols-3 xl:grid-cols-7">
@@ -803,7 +1028,80 @@ function App() {
             </div>
           </div>
         </section>
+
+        <section className="mt-5 rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+          <h2 className="mb-3 text-lg font-medium">Persistence</h2>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800"
+              onClick={downloadExport}
+            >
+              Export JSON
+            </button>
+            <label className="cursor-pointer rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800">
+              Import JSON
+              <input className="hidden" type="file" accept="application/json" onChange={onImportFile} />
+            </label>
+            <button
+              type="button"
+              className="rounded-lg border border-amber-700 px-3 py-1.5 text-sm text-amber-300 hover:bg-amber-950/30"
+              onClick={resetDefaults}
+            >
+              Reset Defaults
+            </button>
+          </div>
+          {importError ? <p className="mt-2 text-sm text-rose-300">{importError}</p> : null}
+        </section>
       </div>
+    </div>
+  );
+}
+
+interface ValueModeFieldProps {
+  label: string;
+  value: number;
+  mode: ConsumablesMode | BucketMode;
+  onValueChange: (value: number) => void;
+  onModeChange: (mode: 'amount' | 'percent_income') => void;
+}
+
+function ValueModeField({ label, value, mode, onValueChange, onModeChange }: ValueModeFieldProps) {
+  const isPercent = mode === 'percent_income';
+
+  return (
+    <div>
+      <label className="text-sm">
+        {label}
+        <div className="mt-1 grid grid-cols-[1fr_auto] gap-2">
+          <input
+            aria-label={label}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
+            type="number"
+            step="0.01"
+            value={value}
+            onChange={(event) => onValueChange(toNumber(event.target.value))}
+          />
+          <div className="inline-flex overflow-hidden rounded-lg border border-slate-700">
+            <button
+              type="button"
+              aria-label={`${label} Dollars`}
+              className={`px-3 py-2 text-sm ${!isPercent ? 'bg-cyan-800 text-cyan-50' : 'bg-slate-900 hover:bg-slate-800'}`}
+              onClick={() => onModeChange('amount')}
+            >
+              $
+            </button>
+            <button
+              type="button"
+              aria-label={`${label} Percent`}
+              className={`px-3 py-2 text-sm ${isPercent ? 'bg-cyan-800 text-cyan-50' : 'bg-slate-900 hover:bg-slate-800'}`}
+              onClick={() => onModeChange('percent_income')}
+            >
+              %
+            </button>
+          </div>
+        </div>
+      </label>
     </div>
   );
 }

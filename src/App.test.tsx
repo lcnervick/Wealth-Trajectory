@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from './App';
 import { getStorageKey } from './planner/storage';
@@ -35,7 +35,101 @@ describe('App', () => {
     localStorage.clear();
   });
 
-  it('switches selected account when a balance card is clicked', async () => {
+  it('shows projection years control in end balances header and removes global assumptions section', () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        type: 'asset',
+        startingBalance: 100,
+        annualRatePct: 0,
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    render(<App />);
+
+    expect(screen.getByRole('heading', { name: /End Balances \(1y\)/i })).toBeInTheDocument();
+    expect(screen.getByLabelText('Projection Years')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /Global Assumptions/i })).not.toBeInTheDocument();
+  });
+
+  it('converts consumables and growth bucket values when mode toggles between $ and %', async () => {
+    const state = baseState();
+    state.incomeMonthly = 10000;
+    state.consumablesValue = 2000;
+    state.bucketValue = 500;
+    state.accounts = [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        type: 'asset',
+        startingBalance: 0,
+        annualRatePct: 0,
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: 'Consumables Percent' }));
+    expect(screen.getByLabelText('Consumables')).toHaveValue(20);
+
+    await user.click(screen.getByRole('button', { name: 'Consumables Dollars' }));
+    expect(screen.getByLabelText('Consumables')).toHaveValue(2000);
+
+    await user.click(screen.getByRole('button', { name: 'Growth Bucket Percent' }));
+    expect(screen.getByLabelText('Growth Bucket')).toHaveValue(5);
+
+    await user.click(screen.getByRole('button', { name: 'Growth Bucket Dollars' }));
+    expect(screen.getByLabelText('Growth Bucket')).toHaveValue(500);
+  });
+
+  it('uses a unified monthly amount field and supports kebab actions', async () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        type: 'debt',
+        startingBalance: 0,
+        annualRatePct: 0,
+        monthlyContribution: 0,
+        monthlyPayment: 100,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(screen.getByLabelText('Monthly Amount alpha')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Monthly Payment alpha')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Monthly Contribution alpha')).not.toBeInTheDocument();
+
+    const actionsButton = screen.getByRole('button', { name: 'Account Actions alpha' });
+    fireEvent.click(actionsButton);
+
+    await user.selectOptions(screen.getByLabelText('Account Type alpha'), 'asset');
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Balance Alpha' })).toHaveTextContent('$1,200.00');
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(screen.queryByRole('button', { name: 'Balance Alpha' })).not.toBeInTheDocument();
+  });
+
+  it('reorders accounts via drag-and-drop', () => {
     const state = baseState();
     state.accounts = [
       {
@@ -61,69 +155,28 @@ describe('App', () => {
     ];
     seedState(state);
 
-    const user = userEvent.setup();
     render(<App />);
 
-    expect(screen.getByRole('heading', { name: /Alpha Monthly Metrics/i })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Balance Beta' }));
+    const source = screen.getByRole('button', { name: 'Drag Alpha' });
+    const target = screen.getByTestId('account-row-beta');
 
-    expect(screen.getByRole('heading', { name: /Beta Monthly Metrics/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Balance Beta' })).toHaveAttribute('aria-pressed', 'true');
-  });
-
-  it('adds an account and updates balances when inputs change', async () => {
-    const state = baseState();
-    seedState(state);
-
-    const user = userEvent.setup();
-    render(<App />);
-
-    await user.click(screen.getByRole('button', { name: /Add Account/i }));
-
-    const nameInputs = screen.getAllByLabelText(/Account Name /i);
-    const balanceInputs = screen.getAllByLabelText(/Starting Balance /i);
-    const newNameInput = nameInputs[nameInputs.length - 1];
-    const newBalanceInput = balanceInputs[balanceInputs.length - 1];
-
-    await user.clear(newNameInput);
-    await user.type(newNameInput, 'Bridge Fund');
-    await user.clear(newBalanceInput);
-    await user.type(newBalanceInput, '500');
-
-    expect(screen.getByRole('button', { name: 'Balance Bridge Fund' })).toHaveTextContent('$500.00');
-  });
-
-  it('creates, edits, and deletes scheduled events with live projection updates', async () => {
-    const state = baseState();
-    state.accounts = [
-      {
-        id: 'growth',
-        name: 'Growth',
-        type: 'asset',
-        startingBalance: 0,
-        annualRatePct: 0,
-        monthlyContribution: 0,
-        monthlyPayment: 0,
-        enabled: true,
+    const dataTransfer = {
+      data: '',
+      setData: (_type: string, value: string) => {
+        dataTransfer.data = value;
       },
-    ];
-    seedState(state);
+      getData: () => dataTransfer.data,
+      effectAllowed: 'move',
+    };
 
-    const user = userEvent.setup();
-    render(<App />);
+    fireEvent.dragStart(source, { dataTransfer });
+    fireEvent.dragOver(target, { dataTransfer });
+    fireEvent.drop(target, { dataTransfer });
+    fireEvent.dragEnd(source, { dataTransfer });
 
-    await user.click(screen.getByRole('button', { name: /Add Event/i }));
-
-    const amountInput = screen.getAllByLabelText(/Amount /i)[0];
-    await user.clear(amountInput);
-    await user.type(amountInput, '100');
-
-    expect(screen.getByRole('button', { name: 'Balance Growth' })).toHaveTextContent('$1,200.00');
-
-    const deleteButtons = screen.getAllByRole('button', { name: /^Delete$/i });
-    await user.click(deleteButtons[deleteButtons.length - 1]);
-
-    expect(screen.getByRole('button', { name: 'Balance Growth' })).toHaveTextContent('$0.00');
+    const balanceButtons = screen.getAllByRole('button', { name: /^Balance /i });
+    expect(balanceButtons[0]).toHaveAttribute('aria-label', 'Balance Beta');
+    expect(balanceButtons[1]).toHaveAttribute('aria-label', 'Balance Alpha');
   });
 
   it('shows import validation error for invalid JSON file', async () => {
