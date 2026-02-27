@@ -59,6 +59,7 @@ const normalizePlannerState = (state: PlannerState): PlannerState => {
       name: typeof account.name === 'string' ? account.name : 'Account',
       startingBalance: finiteOr(account.startingBalance, 0),
       annualRatePct: finiteOr(account.annualRatePct, 0),
+      compoundingFrequency: account.compoundingFrequency === 'daily' ? 'daily' : 'monthly',
       monthlyContribution: finiteOr(account.monthlyContribution, 0),
       monthlyPayment: finiteOr(account.monthlyPayment, 0),
       enabled: Boolean(account.enabled),

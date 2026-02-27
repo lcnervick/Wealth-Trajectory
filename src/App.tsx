@@ -35,6 +35,7 @@ const createAccount = (): Account => ({
   type: 'asset',
   startingBalance: 0,
   annualRatePct: 0,
+  compoundingFrequency: 'monthly',
   monthlyContribution: 0,
   monthlyPayment: 0,
   enabled: true,
@@ -131,6 +132,25 @@ function App() {
   const [menuPosition, setMenuPosition] = useState<PopoverPosition>({ left: 8, top: 8 });
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    setState((prev) => {
+      let changed = false;
+      const accounts = prev.accounts.map((account) => {
+        if (account.compoundingFrequency === 'monthly' || account.compoundingFrequency === 'daily') {
+          return account;
+        }
+
+        changed = true;
+        return {
+          ...account,
+          compoundingFrequency: 'monthly' as const,
+        };
+      });
+
+      return changed ? { ...prev, accounts } : prev;
+    });
+  }, []);
 
   const projection = useMemo(() => runProjection(state), [state]);
 
@@ -547,7 +567,7 @@ function App() {
                         isDropTarget ? 'border-cyan-400' : 'border-slate-800'
                       }`}
                     >
-                      <div className="grid min-w-[980px] grid-cols-[auto_minmax(200px,1fr)_150px_130px_150px_auto] items-end gap-2">
+                      <div className="grid min-w-[980px] grid-cols-[auto_minmax(180px,1fr)_150px_120px_150px_auto] items-end gap-2">
                         <button
                           aria-label={`Drag ${account.name}`}
                           type="button"
@@ -642,6 +662,24 @@ function App() {
                                 <option value="debt">Debt</option>
                                 <option value="asset">Asset</option>
                                 <option value="bucket">Bucket</option>
+                              </select>
+                            </label>
+
+                            <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
+                              Compounding
+                              <select
+                                aria-label={`Compounding ${account.id}`}
+                                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                value={account.compoundingFrequency}
+                                onChange={(event) =>
+                                  updateAccount(account.id, (prev) => ({
+                                    ...prev,
+                                    compoundingFrequency: event.target.value as Account['compoundingFrequency'],
+                                  }))
+                                }
+                              >
+                                <option value="monthly">Monthly</option>
+                                <option value="daily">Daily</option>
                               </select>
                             </label>
 
@@ -944,7 +982,7 @@ function App() {
             <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <h2 className="mb-2 text-lg font-medium">Assumptions</h2>
               <ul className="space-y-1 text-sm text-slate-300">
-                <li>Monthly compounding and cash-flow simulation.</li>
+                <li>Monthly cash-flow simulation with per-account monthly/daily compounding.</li>
                 <li>Inflation fixed at 5%.</li>
                 <li>Debt balances are positive amounts owed.</li>
                 <li>Debt credits reduce debt and are floored at $0.</li>

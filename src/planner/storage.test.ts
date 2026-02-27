@@ -20,6 +20,7 @@ const sampleState: PlannerState = {
       type: 'debt',
       startingBalance: 250000,
       annualRatePct: 7,
+      compoundingFrequency: 'monthly',
       monthlyContribution: 0,
       monthlyPayment: 1575,
       enabled: true,
@@ -60,5 +61,24 @@ describe('storage import/export', () => {
     const imported = importPlannerState(raw);
 
     expect(imported.bucketMode).toBe('percent_income');
+  });
+
+  it('defaults missing compounding frequency to monthly on import', () => {
+    const legacy = {
+      ...sampleState,
+      accounts: sampleState.accounts.map((account) => {
+        const clone: Record<string, unknown> = { ...account };
+        delete clone.compoundingFrequency;
+        return clone;
+      }),
+    };
+
+    const raw = JSON.stringify({
+      schemaVersion: 1,
+      state: legacy,
+    });
+
+    const imported = importPlannerState(raw);
+    expect(imported.accounts[0].compoundingFrequency).toBe('monthly');
   });
 });

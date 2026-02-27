@@ -33,6 +33,7 @@ describe('runProjection', () => {
         type: 'asset',
         startingBalance: 100,
         annualRatePct: 0,
+        compoundingFrequency: 'monthly',
         monthlyContribution: 100,
         monthlyPayment: 0,
         enabled: true,
@@ -55,6 +56,7 @@ describe('runProjection', () => {
         type: 'debt',
         startingBalance: 1200,
         annualRatePct: 0,
+        compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 100,
         enabled: true,
@@ -77,6 +79,7 @@ describe('runProjection', () => {
         type: 'asset',
         startingBalance: 1000,
         annualRatePct: 12,
+        compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
         enabled: true,
@@ -99,6 +102,7 @@ describe('runProjection', () => {
         type: 'debt',
         startingBalance: 250000,
         annualRatePct: 0,
+        compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
         enabled: true,
@@ -138,6 +142,7 @@ describe('runProjection', () => {
           type: 'bucket',
           startingBalance: 0,
           annualRatePct: 0,
+          compoundingFrequency: 'monthly',
           monthlyContribution: 0,
           monthlyPayment: 0,
           enabled: true,
@@ -148,6 +153,7 @@ describe('runProjection', () => {
           type: 'bucket',
           startingBalance: 0,
           annualRatePct: 0,
+          compoundingFrequency: 'monthly',
           monthlyContribution: 0,
           monthlyPayment: 0,
           enabled: true,
@@ -174,6 +180,7 @@ describe('runProjection', () => {
         type: 'asset',
         startingBalance: 1200,
         annualRatePct: 0,
+        compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
         enabled: true,
@@ -196,6 +203,7 @@ describe('runProjection', () => {
         type: 'debt',
         startingBalance: 100,
         annualRatePct: 0,
+        compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 100,
         enabled: true,
@@ -205,7 +213,64 @@ describe('runProjection', () => {
     const result = runProjection(state, { startDate });
     const matches = result.warnings.filter((warning) => warning.includes('Debt account "HELOC"'));
 
+    expect(matches).toHaveLength(0);
+  });
+
+  it('emits debt-zero warning once when an event overpays debt', () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'debt-1',
+        name: 'HELOC',
+        type: 'debt',
+        startingBalance: 100,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        enabled: true,
+      },
+    ];
+    state.events = [
+      {
+        id: 'evt-1',
+        name: 'Large Credit',
+        targetAccountId: 'debt-1',
+        kind: 'credit',
+        amount: 1000,
+        frequency: 'monthly',
+        startMonthIndex: 0,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+    const matches = result.warnings.filter((warning) => warning.includes('Debt account "HELOC"'));
+
     expect(matches).toHaveLength(1);
-    expect(matches[0]).toContain('2026-02');
+    expect(matches[0]).toContain('2026-01');
+  });
+
+  it('supports daily compounding at account level', () => {
+    const state = baseState();
+    state.projectionYears = 1;
+    state.accounts = [
+      {
+        id: 'asset-daily',
+        name: 'Daily Asset',
+        type: 'asset',
+        startingBalance: 1000,
+        annualRatePct: 12,
+        compoundingFrequency: 'daily',
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+    const final = result.rowsByAccount['asset-daily'][11];
+    const monthlyEquivalentFor31Days = Math.pow(1 + 0.12 / 365, 31) - 1;
+
+    expect(final.interestDelta).toBeCloseTo(result.rowsByAccount['asset-daily'][11].startBalance * monthlyEquivalentFor31Days, 6);
   });
 });

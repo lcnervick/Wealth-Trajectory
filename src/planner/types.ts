@@ -1,6 +1,7 @@
 export type ConsumablesMode = 'amount' | 'percent_income';
 export type BucketMode = 'amount' | 'percent_income';
 export type AccountType = 'debt' | 'asset' | 'bucket';
+export type CompoundingFrequency = 'monthly' | 'daily';
 export type EventKind = 'credit' | 'debit';
 export type EventFrequency = 'monthly' | 'yearly' | 'one_time';
 
@@ -10,6 +11,7 @@ export interface Account {
   type: AccountType;
   startingBalance: number;
   annualRatePct: number;
+  compoundingFrequency: CompoundingFrequency;
   monthlyContribution: number;
   monthlyPayment: number;
   enabled: boolean;

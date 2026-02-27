@@ -44,6 +44,7 @@ describe('App', () => {
         type: 'asset',
         startingBalance: 100,
         annualRatePct: 0,
+        compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
         enabled: true,
@@ -70,6 +71,7 @@ describe('App', () => {
         type: 'asset',
         startingBalance: 0,
         annualRatePct: 0,
+        compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
         enabled: true,
@@ -102,6 +104,7 @@ describe('App', () => {
         type: 'debt',
         startingBalance: 0,
         annualRatePct: 0,
+        compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 100,
         enabled: true,
@@ -113,11 +116,14 @@ describe('App', () => {
     render(<App />);
 
     expect(screen.getByLabelText('Monthly Amount alpha')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Compounding alpha')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Monthly Payment alpha')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Monthly Contribution alpha')).not.toBeInTheDocument();
 
     const actionsButton = screen.getByRole('button', { name: 'Account Actions alpha' });
     fireEvent.click(actionsButton);
+
+    expect(screen.getByLabelText('Compounding alpha')).toBeInTheDocument();
 
     await user.selectOptions(screen.getByLabelText('Account Type alpha'), 'asset');
 
@@ -138,6 +144,7 @@ describe('App', () => {
         type: 'asset',
         startingBalance: 100,
         annualRatePct: 0,
+        compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
         enabled: true,
@@ -148,6 +155,7 @@ describe('App', () => {
         type: 'asset',
         startingBalance: 200,
         annualRatePct: 0,
+        compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
         enabled: true,

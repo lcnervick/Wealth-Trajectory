@@ -11,6 +11,20 @@ import type {
 const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max);
 
 const annualPctToMonthlyRate = (annualPct: number): number => Math.pow(1 + annualPct / 100, 1 / 12) - 1;
+const daysInYear = (year: number): number =>
+  new Date(year, 1, 29).getMonth() === 1 ? 366 : 365;
+const daysInMonth = (date: Date): number =>
+  new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+
+const accountMonthlyRate = (account: Account, monthDate: Date): number => {
+  if (account.compoundingFrequency === 'daily') {
+    const yearlyRate = account.annualRatePct / 100;
+    const dailyRate = yearlyRate / daysInYear(monthDate.getFullYear());
+    return Math.pow(1 + dailyRate, daysInMonth(monthDate)) - 1;
+  }
+
+  return annualPctToMonthlyRate(account.annualRatePct);
+};
 
 const monthLabel = (date: Date): string => {
   const year = date.getFullYear();
@@ -158,7 +172,7 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
 
     for (const account of enabledAccounts) {
       const startBalance = balances.get(account.id) ?? account.startingBalance;
-      const monthlyRate = annualPctToMonthlyRate(account.annualRatePct);
+      const monthlyRate = accountMonthlyRate(account, monthDate);
 
       const fixedAmount = account.type === 'debt' ? -Math.max(0, account.monthlyPayment) : Math.max(0, account.monthlyContribution);
       const residualAmount = account.type === 'bucket' ? perBucketResidual : 0;
@@ -187,6 +201,7 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
       if (
         account.type === 'debt' &&
         startBalance + interestDelta + baseContribution + eventDelta < 0 &&
+        eventDelta !== 0 &&
         !debtZeroWarningAccounts.has(account.id)
       ) {
         uniqueWarning(

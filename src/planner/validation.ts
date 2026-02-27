@@ -43,6 +43,10 @@ export const validatePlannerState = (state: PlannerState): string[] => {
     if (!values.every(finite)) {
       warnings.push(`Account "${account.name}" has invalid numeric values.`);
     }
+
+    if (account.compoundingFrequency !== 'monthly' && account.compoundingFrequency !== 'daily') {
+      warnings.push(`Account "${account.name}" has invalid compounding frequency.`);
+    }
   }
 
   for (const event of state.events) {
