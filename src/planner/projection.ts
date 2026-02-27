@@ -164,6 +164,23 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
 
     const snowballAllocationByAccount = new Map<string, number>();
     let remainingSnowballPool = desiredSnowballPool;
+    const eventDeltaByAccount = new Map<string, number>();
+
+    for (const account of enabledAccounts) {
+      const eventDelta = state.events
+        .filter((event) => event.targetAccountId === account.id)
+        .filter((event) => {
+          if (event.endMonthIndex !== undefined && event.endMonthIndex < event.startMonthIndex) {
+            uniqueWarning(warnings, `Event "${event.name}" has endMonthIndex before startMonthIndex and was ignored.`);
+            return false;
+          }
+
+          return eventMatchesMonth(event, monthIndex, monthDate);
+        })
+        .reduce((sum, event) => sum + signedEventDelta(account.type, event.kind, event.amount), 0);
+
+      eventDeltaByAccount.set(account.id, eventDelta);
+    }
 
     for (const account of enabledAccounts) {
       if (!account.snowballEnabled || remainingSnowballPool <= 0) {
@@ -183,8 +200,16 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
         continue;
       }
 
-      const maxFundableAmount =
-        account.type === 'debt' ? Math.min(plannedMonthlyAmount, Math.max(0, startBalance)) : plannedMonthlyAmount;
+      let maxFundableAmount = plannedMonthlyAmount;
+
+      if (account.type === 'debt') {
+        const monthlyRate = accountMonthlyRate(account, monthDate);
+        const interestDelta = startBalance * monthlyRate;
+        const eventDelta = eventDeltaByAccount.get(account.id) ?? 0;
+        const debtDueBeforePayment = Math.max(0, startBalance + interestDelta + eventDelta);
+        maxFundableAmount = Math.min(plannedMonthlyAmount, debtDueBeforePayment);
+      }
+
       const fundedAmount = Math.min(maxFundableAmount, remainingSnowballPool);
 
       if (fundedAmount <= 0) {
@@ -217,17 +242,7 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
         fixedContributions += fundedMonthlyAmount;
       }
 
-      const eventDelta = state.events
-        .filter((event) => event.targetAccountId === account.id)
-        .filter((event) => {
-          if (event.endMonthIndex !== undefined && event.endMonthIndex < event.startMonthIndex) {
-            uniqueWarning(warnings, `Event "${event.name}" has endMonthIndex before startMonthIndex and was ignored.`);
-            return false;
-          }
-
-          return eventMatchesMonth(event, monthIndex, monthDate);
-        })
-        .reduce((sum, event) => sum + signedEventDelta(account.type, event.kind, event.amount), 0);
+      const eventDelta = eventDeltaByAccount.get(account.id) ?? 0;
 
       const { contributionOrPayment, endBalance, interestDelta } = projectAccountMonth(
         account,

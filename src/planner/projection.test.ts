@@ -374,4 +374,46 @@ describe('runProjection', () => {
     expect(result.rowsByAccount['debt-b'][0].contributionOrPayment).toBe(-240);
     expect(result.cashFlow[0].residualAllocated).toBe(300);
   });
+
+  it('pays off accrued debt interest in final snowball payment without trickle', () => {
+    const state = baseState();
+    state.incomeMonthly = 1000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 200;
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 100,
+        annualRatePct: 12,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 150,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'debt-b',
+        name: 'Debt B',
+        type: 'debt',
+        startingBalance: 500,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 150,
+        snowballEnabled: true,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+    const debtARow = result.rowsByAccount['debt-a'][0];
+    const debtBRow = result.rowsByAccount['debt-b'][0];
+
+    expect(debtARow.endBalance).toBeCloseTo(0, 8);
+    expect(debtARow.contributionOrPayment).toBeCloseTo(-(100 + debtARow.interestDelta), 8);
+    expect(debtBRow.contributionOrPayment).toBeCloseTo(-(200 - (100 + debtARow.interestDelta)), 8);
+    expect(result.cashFlow[0].residualAllocated).toBeCloseTo(200, 8);
+  });
 });
