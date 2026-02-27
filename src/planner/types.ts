@@ -14,6 +14,7 @@ export interface Account {
   compoundingFrequency: CompoundingFrequency;
   monthlyContribution: number;
   monthlyPayment: number;
+  snowballEnabled: boolean;
   enabled: boolean;
 }
 

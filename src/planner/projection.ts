@@ -132,15 +132,16 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
     const bills = state.billsMonthly;
     const tithing = income * (state.tithingPct / 100);
 
-    const debtPayments = enabledAccounts
-      .filter((account) => account.type === 'debt')
+    const nonSnowballDebtPayments = enabledAccounts
+      .filter((account) => account.type === 'debt' && !account.snowballEnabled)
       .reduce((sum, account) => sum + Math.max(0, account.monthlyPayment), 0);
 
-    const fixedContributions = enabledAccounts
-      .filter((account) => account.type !== 'debt')
+    const nonSnowballFixedContributions = enabledAccounts
+      .filter((account) => account.type !== 'debt' && !account.snowballEnabled)
       .reduce((sum, account) => sum + Math.max(0, account.monthlyContribution), 0);
 
-    const residualBeforeDynamic = income - consumables - bills - tithing - debtPayments - fixedContributions;
+    const residualBeforeDynamic =
+      income - consumables - bills - tithing - nonSnowballDebtPayments - nonSnowballFixedContributions;
 
     if (residualBeforeDynamic < 0) {
       uniqueWarning(
@@ -149,34 +150,72 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
       );
     }
 
-    let residualAllocated = 0;
-    const bucketAccounts = enabledAccounts.filter((account) => account.type === 'bucket');
+    let desiredSnowballPool = 0;
 
     if (residualBeforeDynamic > 0) {
       if (state.bucketMode === 'percent_income') {
-        residualAllocated = income * (clamp(state.bucketValue, 0, 100) / 100);
+        desiredSnowballPool = income * (clamp(state.bucketValue, 0, 100) / 100);
       } else {
-        residualAllocated = Math.max(0, state.bucketValue);
+        desiredSnowballPool = Math.max(0, state.bucketValue);
       }
 
-      residualAllocated = Math.min(residualAllocated, residualBeforeDynamic);
-
-      if (bucketAccounts.length === 0 && residualAllocated > 0) {
-        uniqueWarning(warnings, 'Residual allocation requested but there are no enabled bucket accounts.');
-        residualAllocated = 0;
-      }
+      desiredSnowballPool = Math.min(desiredSnowballPool, residualBeforeDynamic);
     }
 
+    const snowballAllocationByAccount = new Map<string, number>();
+    let remainingSnowballPool = desiredSnowballPool;
+
+    for (const account of enabledAccounts) {
+      if (!account.snowballEnabled || remainingSnowballPool <= 0) {
+        continue;
+      }
+
+      const startBalance = balances.get(account.id) ?? account.startingBalance;
+
+      if (account.type === 'debt' && startBalance <= 0) {
+        continue;
+      }
+
+      const plannedMonthlyAmount =
+        account.type === 'debt' ? Math.max(0, account.monthlyPayment) : Math.max(0, account.monthlyContribution);
+
+      if (plannedMonthlyAmount <= 0) {
+        continue;
+      }
+
+      const maxFundableAmount =
+        account.type === 'debt' ? Math.min(plannedMonthlyAmount, Math.max(0, startBalance)) : plannedMonthlyAmount;
+      const fundedAmount = Math.min(maxFundableAmount, remainingSnowballPool);
+
+      if (fundedAmount <= 0) {
+        continue;
+      }
+
+      snowballAllocationByAccount.set(account.id, fundedAmount);
+      remainingSnowballPool -= fundedAmount;
+    }
+
+    const residualAllocated = desiredSnowballPool - remainingSnowballPool;
     const residualAfterDynamic = residualBeforeDynamic - residualAllocated;
-    const perBucketResidual = bucketAccounts.length > 0 ? residualAllocated / bucketAccounts.length : 0;
+    let debtPayments = 0;
+    let fixedContributions = 0;
 
     for (const account of enabledAccounts) {
       const startBalance = balances.get(account.id) ?? account.startingBalance;
       const monthlyRate = accountMonthlyRate(account, monthDate);
+      const plannedMonthlyAmount =
+        account.type === 'debt' ? Math.max(0, account.monthlyPayment) : Math.max(0, account.monthlyContribution);
+      const fundedMonthlyAmount = account.snowballEnabled
+        ? (snowballAllocationByAccount.get(account.id) ?? 0)
+        : plannedMonthlyAmount;
+      const fixedAmount = account.type === 'debt' ? -fundedMonthlyAmount : fundedMonthlyAmount;
+      const baseContribution = fixedAmount;
 
-      const fixedAmount = account.type === 'debt' ? -Math.max(0, account.monthlyPayment) : Math.max(0, account.monthlyContribution);
-      const residualAmount = account.type === 'bucket' ? perBucketResidual : 0;
-      const baseContribution = fixedAmount + residualAmount;
+      if (account.type === 'debt') {
+        debtPayments += fundedMonthlyAmount;
+      } else {
+        fixedContributions += fundedMonthlyAmount;
+      }
 
       const eventDelta = state.events
         .filter((event) => event.targetAccountId === account.id)

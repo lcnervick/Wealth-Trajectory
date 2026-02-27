@@ -23,6 +23,7 @@ const sampleState: PlannerState = {
       compoundingFrequency: 'monthly',
       monthlyContribution: 0,
       monthlyPayment: 1575,
+      snowballEnabled: false,
       enabled: true,
     },
   ],
@@ -63,12 +64,13 @@ describe('storage import/export', () => {
     expect(imported.bucketMode).toBe('percent_income');
   });
 
-  it('defaults missing compounding frequency to monthly on import', () => {
+  it('defaults missing compounding and snowball settings on import', () => {
     const legacy = {
       ...sampleState,
       accounts: sampleState.accounts.map((account) => {
         const clone: Record<string, unknown> = { ...account };
         delete clone.compoundingFrequency;
+        delete clone.snowballEnabled;
         return clone;
       }),
     };
@@ -80,5 +82,6 @@ describe('storage import/export', () => {
 
     const imported = importPlannerState(raw);
     expect(imported.accounts[0].compoundingFrequency).toBe('monthly');
+    expect(imported.accounts[0].snowballEnabled).toBe(false);
   });
 });

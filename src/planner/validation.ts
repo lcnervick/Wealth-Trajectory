@@ -47,6 +47,10 @@ export const validatePlannerState = (state: PlannerState): string[] => {
     if (account.compoundingFrequency !== 'monthly' && account.compoundingFrequency !== 'daily') {
       warnings.push(`Account "${account.name}" has invalid compounding frequency.`);
     }
+
+    if (typeof account.snowballEnabled !== 'boolean') {
+      warnings.push(`Account "${account.name}" has invalid snowball setting.`);
+    }
   }
 
   for (const event of state.events) {

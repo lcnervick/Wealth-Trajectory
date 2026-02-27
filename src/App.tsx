@@ -38,6 +38,7 @@ const createAccount = (): Account => ({
   compoundingFrequency: 'monthly',
   monthlyContribution: 0,
   monthlyPayment: 0,
+  snowballEnabled: false,
   enabled: true,
 });
 
@@ -137,14 +138,24 @@ function App() {
     setState((prev) => {
       let changed = false;
       const accounts = prev.accounts.map((account) => {
-        if (account.compoundingFrequency === 'monthly' || account.compoundingFrequency === 'daily') {
+        const normalizedCompounding =
+          account.compoundingFrequency === 'monthly' || account.compoundingFrequency === 'daily'
+            ? account.compoundingFrequency
+            : ('monthly' as const);
+        const normalizedSnowball = typeof account.snowballEnabled === 'boolean' ? account.snowballEnabled : false;
+
+        if (
+          normalizedCompounding === account.compoundingFrequency &&
+          normalizedSnowball === account.snowballEnabled
+        ) {
           return account;
         }
 
         changed = true;
         return {
           ...account,
-          compoundingFrequency: 'monthly' as const,
+          compoundingFrequency: normalizedCompounding,
+          snowballEnabled: normalizedSnowball,
         };
       });
 
@@ -693,6 +704,18 @@ function App() {
                                 }
                               />
                               Enabled
+                            </label>
+
+                            <label className="mt-2 flex items-center gap-2 text-sm text-slate-200">
+                              <input
+                                aria-label={`Snowball ${account.id}`}
+                                type="checkbox"
+                                checked={account.snowballEnabled}
+                                onChange={(event) =>
+                                  updateAccount(account.id, (prev) => ({ ...prev, snowballEnabled: event.target.checked }))
+                                }
+                              />
+                              Snowball
                             </label>
 
                             <div className="mt-3 grid grid-cols-2 gap-2">

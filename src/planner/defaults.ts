@@ -11,6 +11,7 @@ const createTemplateAccounts = (): Account[] => [
     compoundingFrequency: 'monthly',
     monthlyContribution: 0,
     monthlyPayment: 0,
+    snowballEnabled: false,
     enabled: true,
   },
   {
@@ -22,6 +23,7 @@ const createTemplateAccounts = (): Account[] => [
     compoundingFrequency: 'monthly',
     monthlyContribution: 0,
     monthlyPayment: 1575,
+    snowballEnabled: false,
     enabled: true,
   },
   {
@@ -33,6 +35,7 @@ const createTemplateAccounts = (): Account[] => [
     compoundingFrequency: 'monthly',
     monthlyContribution: 0,
     monthlyPayment: 2300,
+    snowballEnabled: false,
     enabled: true,
   },
   {
@@ -44,6 +47,7 @@ const createTemplateAccounts = (): Account[] => [
     compoundingFrequency: 'monthly',
     monthlyContribution: 630,
     monthlyPayment: 0,
+    snowballEnabled: false,
     enabled: true,
   },
   {
@@ -55,6 +59,7 @@ const createTemplateAccounts = (): Account[] => [
     compoundingFrequency: 'monthly',
     monthlyContribution: 470,
     monthlyPayment: 0,
+    snowballEnabled: false,
     enabled: true,
   },
   {
@@ -66,6 +71,7 @@ const createTemplateAccounts = (): Account[] => [
     compoundingFrequency: 'monthly',
     monthlyContribution: 475,
     monthlyPayment: 0,
+    snowballEnabled: false,
     enabled: true,
   },
 ];

@@ -62,6 +62,7 @@ const normalizePlannerState = (state: PlannerState): PlannerState => {
       compoundingFrequency: account.compoundingFrequency === 'daily' ? 'daily' : 'monthly',
       monthlyContribution: finiteOr(account.monthlyContribution, 0),
       monthlyPayment: finiteOr(account.monthlyPayment, 0),
+      snowballEnabled: Boolean(account.snowballEnabled),
       enabled: Boolean(account.enabled),
     })),
     events: state.events.map((event) => ({

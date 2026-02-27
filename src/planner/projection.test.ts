@@ -36,6 +36,7 @@ describe('runProjection', () => {
         compoundingFrequency: 'monthly',
         monthlyContribution: 100,
         monthlyPayment: 0,
+        snowballEnabled: false,
         enabled: true,
       },
     ];
@@ -59,6 +60,7 @@ describe('runProjection', () => {
         compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 100,
+        snowballEnabled: false,
         enabled: true,
       },
     ];
@@ -82,6 +84,7 @@ describe('runProjection', () => {
         compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
+        snowballEnabled: false,
         enabled: true,
       },
     ];
@@ -105,6 +108,7 @@ describe('runProjection', () => {
         compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
+        snowballEnabled: false,
         enabled: true,
       },
     ];
@@ -128,7 +132,7 @@ describe('runProjection', () => {
     expect(final.endBalance).toBe(90000);
   });
 
-  it('allocates bucket targets in percent-of-income and amount modes with residual cap', () => {
+  it('allocates snowball targets in percent-of-income and amount modes with residual cap', () => {
     const buildState = (bucketMode: PlannerState['bucketMode'], bucketValue: number): PlannerState => ({
       ...baseState(),
       incomeMonthly: 1000,
@@ -143,8 +147,9 @@ describe('runProjection', () => {
           startingBalance: 0,
           annualRatePct: 0,
           compoundingFrequency: 'monthly',
-          monthlyContribution: 0,
+          monthlyContribution: 50,
           monthlyPayment: 0,
+          snowballEnabled: true,
           enabled: true,
         },
         {
@@ -154,8 +159,9 @@ describe('runProjection', () => {
           startingBalance: 0,
           annualRatePct: 0,
           compoundingFrequency: 'monthly',
-          monthlyContribution: 0,
+          monthlyContribution: 50,
           monthlyPayment: 0,
+          snowballEnabled: true,
           enabled: true,
         },
       ],
@@ -183,6 +189,7 @@ describe('runProjection', () => {
         compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
+        snowballEnabled: false,
         enabled: true,
       },
     ];
@@ -206,6 +213,7 @@ describe('runProjection', () => {
         compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 100,
+        snowballEnabled: false,
         enabled: true,
       },
     ];
@@ -228,6 +236,7 @@ describe('runProjection', () => {
         compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
+        snowballEnabled: false,
         enabled: true,
       },
     ];
@@ -263,6 +272,7 @@ describe('runProjection', () => {
         compoundingFrequency: 'daily',
         monthlyContribution: 0,
         monthlyPayment: 0,
+        snowballEnabled: false,
         enabled: true,
       },
     ];
@@ -272,5 +282,96 @@ describe('runProjection', () => {
     const monthlyEquivalentFor31Days = Math.pow(1 + 0.12 / 365, 31) - 1;
 
     expect(final.interestDelta).toBeCloseTo(result.rowsByAccount['asset-daily'][11].startBalance * monthlyEquivalentFor31Days, 6);
+  });
+
+  it('allocates growth bucket snowball sequentially by account order', () => {
+    const state = baseState();
+    state.incomeMonthly = 1000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 300;
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 500,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 100,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'debt-b',
+        name: 'Debt B',
+        type: 'debt',
+        startingBalance: 500,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 250,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'debt-c',
+        name: 'Debt C',
+        type: 'debt',
+        startingBalance: 500,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 100,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+
+    expect(result.rowsByAccount['debt-a'][0].contributionOrPayment).toBe(-100);
+    expect(result.rowsByAccount['debt-b'][0].contributionOrPayment).toBe(-200);
+    expect(result.rowsByAccount['debt-c'][0].contributionOrPayment).toBe(-100);
+    expect(result.cashFlow[0].residualAllocated).toBe(300);
+  });
+
+  it('reuses remaining snowball amount when debt balance is below monthly amount', () => {
+    const state = baseState();
+    state.incomeMonthly = 1000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 300;
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 60,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 100,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'debt-b',
+        name: 'Debt B',
+        type: 'debt',
+        startingBalance: 500,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 250,
+        snowballEnabled: true,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+
+    expect(result.rowsByAccount['debt-a'][0].contributionOrPayment).toBe(-60);
+    expect(result.rowsByAccount['debt-b'][0].contributionOrPayment).toBe(-240);
+    expect(result.cashFlow[0].residualAllocated).toBe(300);
   });
 });

@@ -47,6 +47,7 @@ describe('App', () => {
         compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
+        snowballEnabled: false,
         enabled: true,
       },
     ];
@@ -74,6 +75,7 @@ describe('App', () => {
         compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
+        snowballEnabled: false,
         enabled: true,
       },
     ];
@@ -107,6 +109,7 @@ describe('App', () => {
         compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 100,
+        snowballEnabled: false,
         enabled: true,
       },
     ];
@@ -147,6 +150,7 @@ describe('App', () => {
         compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
+        snowballEnabled: false,
         enabled: true,
       },
       {
@@ -158,6 +162,7 @@ describe('App', () => {
         compoundingFrequency: 'monthly',
         monthlyContribution: 0,
         monthlyPayment: 0,
+        snowballEnabled: false,
         enabled: true,
       },
     ];
