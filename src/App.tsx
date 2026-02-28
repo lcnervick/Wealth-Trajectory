@@ -5,7 +5,7 @@ import { createDefaultPlannerState } from './planner/defaults';
 import { clampPercent, formatCurrency, formatNumber, formatPercent, toNumber } from './planner/format';
 import { getAccountEndBalances, getAccountRows, runProjection } from './planner/projection';
 import { exportPlannerState, importPlannerState, loadPlannerState, savePlannerState } from './planner/storage';
-import type { Account, BucketMode, ConsumablesMode, PlannerState, ScheduledEvent } from './planner/types';
+import type { Account, BucketMode, ConsumablesMode, PlannerState, ProjectionRow, ScheduledEvent } from './planner/types';
 import { uid } from './planner/uid';
 import { validatePlannerState } from './planner/validation';
 
@@ -211,9 +211,68 @@ interface PopoverPosition {
   top: number;
 }
 
+type MetricsView = 'monthly' | 'quarterly' | 'annual';
+
+const parseYearMonth = (dateLabel: string): { year: number; month: number } => {
+  const [yearRaw, monthRaw] = dateLabel.split('-');
+  const year = Number(yearRaw);
+  const month = Number(monthRaw);
+  return {
+    year: Number.isFinite(year) ? year : 0,
+    month: Number.isFinite(month) ? month : 1,
+  };
+};
+
+const aggregateProjectionRows = (rows: ProjectionRow[], view: MetricsView): ProjectionRow[] => {
+  if (view === 'monthly') {
+    return rows;
+  }
+
+  const grouped: ProjectionRow[] = [];
+  let currentKey = '';
+  let currentRow: ProjectionRow | null = null;
+
+  for (const row of rows) {
+    const { year, month } = parseYearMonth(row.dateLabel);
+    const quarter = Math.floor((Math.max(1, month) - 1) / 3) + 1;
+    const nextKey = view === 'annual' ? `${year}` : `${year}-Q${quarter}`;
+    const nextLabel = view === 'annual' ? `${year}` : `${year}-Q${quarter}`;
+
+    if (nextKey !== currentKey || currentRow === null) {
+      if (currentRow !== null) {
+        grouped.push(currentRow);
+      }
+
+      currentKey = nextKey;
+      currentRow = {
+        ...row,
+        dateLabel: nextLabel,
+      };
+      continue;
+    }
+
+    currentRow = {
+      ...currentRow,
+      monthIndex: row.monthIndex,
+      interestDelta: currentRow.interestDelta + row.interestDelta,
+      contributionOrPayment: currentRow.contributionOrPayment + row.contributionOrPayment,
+      eventDelta: currentRow.eventDelta + row.eventDelta,
+      endBalance: row.endBalance,
+      endBalanceReal: row.endBalanceReal,
+    };
+  }
+
+  if (currentRow !== null) {
+    grouped.push(currentRow);
+  }
+
+  return grouped;
+};
+
 function App() {
   const [state, setState] = useState<PlannerState>(() => loadPlannerState());
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+  const [metricsView, setMetricsView] = useState<MetricsView>('monthly');
   const [importError, setImportError] = useState<string>('');
   const [draggedAccountId, setDraggedAccountId] = useState<string>('');
   const [dropTargetAccountId, setDropTargetAccountId] = useState<string>('');
@@ -278,6 +337,7 @@ function App() {
   }, [state]);
 
   const rows = useMemo(() => getAccountRows(projection, selectedAccountId), [projection, selectedAccountId]);
+  const tableRows = useMemo(() => aggregateProjectionRows(rows, metricsView), [rows, metricsView]);
 
   const metrics = useMemo(() => {
     if (rows.length === 0) {
@@ -543,6 +603,7 @@ function App() {
   const residualModeLabel = state.bucketMode === 'amount' ? 'Bucket target ($)' : 'Bucket target (% of income)';
   const projectionHorizonMonths = Math.max(1, state.projectionYears * 12);
   const selectedAccountName = accountLookup.get(selectedAccountId)?.name ?? 'Selected Account';
+  const periodLabel = metricsView === 'monthly' ? 'Month' : metricsView === 'quarterly' ? 'Quarter' : 'Year';
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -1059,9 +1120,117 @@ function App() {
               )}
             </div>
 
+            <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-lg font-medium">{selectedAccountName} Metrics</h2>
+                <label className="text-xs uppercase tracking-wide text-slate-400">
+                  View
+                  <select
+                    aria-label="Account Metrics View"
+                    className="ml-2 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
+                    value={metricsView}
+                    onChange={(event) => setMetricsView(event.target.value as MetricsView)}
+                  >
+                    <option value="monthly">Monthly</option>
+                    <option value="quarterly">Quarterly</option>
+                    <option value="annual">Annual</option>
+                  </select>
+                </label>
+              </div>
+              <div className="mt-3 grid gap-3 md:grid-cols-3 xl:grid-cols-7">
+                <MetricCard label="Start Balance" value={formatCurrency(metrics.startBalance)} />
+                <MetricCard label="End Balance" value={formatCurrency(metrics.endBalance)} />
+                <MetricCard label="End Balance (Real)" value={formatCurrency(metrics.endBalanceReal)} />
+                <MetricCard label="Total Interest" value={formatCurrency(metrics.totalInterest)} />
+                <MetricCard label="Total Contribution" value={formatCurrency(metrics.totalContribution)} />
+                <MetricCard label="Total Events" value={formatCurrency(metrics.totalEvents)} />
+                <MetricCard label="Net Delta" value={formatCurrency(metrics.delta)} />
+              </div>
+
+              <div className="mt-4 overflow-x-auto rounded-xl border border-slate-800">
+                <table className="min-w-full divide-y divide-slate-800 text-sm">
+                  <thead className="bg-slate-950/60 text-left text-xs uppercase tracking-wide text-slate-300">
+                    <tr>
+                      <th className="px-3 py-2">{periodLabel}</th>
+                      <th className="px-3 py-2">Start</th>
+                      <th className="px-3 py-2">Interest</th>
+                      <th className="px-3 py-2">Contribution/Payment</th>
+                      <th className="px-3 py-2">Event</th>
+                      <th className="px-3 py-2">End</th>
+                      <th className="px-3 py-2">End Real</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 bg-slate-950/30">
+                    {tableRows.map((row) => (
+                      <tr key={`${row.accountId}-${row.monthIndex}`}>
+                        <td className="px-3 py-2 text-slate-300">{row.dateLabel}</td>
+                        <td className="px-3 py-2">{formatCurrency(row.startBalance)}</td>
+                        <td className="px-3 py-2">{formatCurrency(row.interestDelta)}</td>
+                        <td className="px-3 py-2">{formatCurrency(row.contributionOrPayment)}</td>
+                        <td className="px-3 py-2">{formatCurrency(row.eventDelta)}</td>
+                        <td className="px-3 py-2">{formatCurrency(row.endBalance)}</td>
+                        <td className="px-3 py-2">{formatCurrency(row.endBalanceReal)}</td>
+                      </tr>
+                    ))}
+                    {tableRows.length === 0 ? (
+                      <tr>
+                        <td className="px-3 py-4 text-slate-400" colSpan={7}>
+                          No monthly rows available.
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="mt-3 grid gap-3 md:grid-cols-3">
+                <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+                  <div className="text-xs uppercase tracking-wide text-slate-400">Average {periodLabel} Interest</div>
+                  <div className="mt-1 text-lg font-semibold">
+                    {formatCurrency(tableRows.length > 0 ? metrics.totalInterest / tableRows.length : 0)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+                  <div className="text-xs uppercase tracking-wide text-slate-400">Average {periodLabel} Net Change</div>
+                  <div className="mt-1 text-lg font-semibold">
+                    {formatCurrency(tableRows.length > 0 ? metrics.delta / tableRows.length : 0)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+                  <div className="text-xs uppercase tracking-wide text-slate-400">{periodLabel}s Simulated</div>
+                  <div className="mt-1 text-lg font-semibold">{formatNumber(tableRows.length)}</div>
+                </div>
+              </div>
+            </section>
+
+            <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+              <h2 className="mb-3 text-lg font-medium">Persistence</h2>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800"
+                  onClick={downloadExport}
+                >
+                  Export JSON
+                </button>
+                <label className="cursor-pointer rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800">
+                  Import JSON
+                  <input className="hidden" type="file" accept="application/json" onChange={onImportFile} />
+                </label>
+                <button
+                  type="button"
+                  className="rounded-lg border border-amber-700 px-3 py-1.5 text-sm text-amber-300 hover:bg-amber-950/30"
+                  onClick={resetDefaults}
+                >
+                  Reset Defaults
+                </button>
+              </div>
+              {importError ? <p className="mt-2 text-sm text-rose-300">{importError}</p> : null}
+            </section>
+
           </div>
 
-          <aside className="space-y-5">
+          <aside className="space-y-5 xl:sticky xl:top-4 xl:self-start xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto">
             <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <div className="mb-3 flex items-center justify-between gap-3">
                 <h2 className="text-lg font-medium">End Balances ({state.projectionYears}y)</h2>
@@ -1133,94 +1302,6 @@ function App() {
           </aside>
         </section>
 
-        <section className="mt-5 rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
-          <h2 className="text-lg font-medium">{selectedAccountName} Monthly Metrics</h2>
-          <div className="mt-3 grid gap-3 md:grid-cols-3 xl:grid-cols-7">
-            <MetricCard label="Start Balance" value={formatCurrency(metrics.startBalance)} />
-            <MetricCard label="End Balance" value={formatCurrency(metrics.endBalance)} />
-            <MetricCard label="End Balance (Real)" value={formatCurrency(metrics.endBalanceReal)} />
-            <MetricCard label="Total Interest" value={formatCurrency(metrics.totalInterest)} />
-            <MetricCard label="Total Contribution/Payment" value={formatCurrency(metrics.totalContribution)} />
-            <MetricCard label="Total Events" value={formatCurrency(metrics.totalEvents)} />
-            <MetricCard label="Net Delta" value={formatCurrency(metrics.delta)} />
-          </div>
-
-          <div className="mt-4 overflow-x-auto rounded-xl border border-slate-800">
-            <table className="min-w-full divide-y divide-slate-800 text-sm">
-              <thead className="bg-slate-950/60 text-left text-xs uppercase tracking-wide text-slate-300">
-                <tr>
-                  <th className="px-3 py-2">Month</th>
-                  <th className="px-3 py-2">Start</th>
-                  <th className="px-3 py-2">Interest</th>
-                  <th className="px-3 py-2">Contribution/Payment</th>
-                  <th className="px-3 py-2">Event</th>
-                  <th className="px-3 py-2">End</th>
-                  <th className="px-3 py-2">End Real</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800 bg-slate-950/30">
-                {rows.map((row) => (
-                  <tr key={`${row.accountId}-${row.monthIndex}`}>
-                    <td className="px-3 py-2 text-slate-300">{row.dateLabel}</td>
-                    <td className="px-3 py-2">{formatCurrency(row.startBalance)}</td>
-                    <td className="px-3 py-2">{formatCurrency(row.interestDelta)}</td>
-                    <td className="px-3 py-2">{formatCurrency(row.contributionOrPayment)}</td>
-                    <td className="px-3 py-2">{formatCurrency(row.eventDelta)}</td>
-                    <td className="px-3 py-2">{formatCurrency(row.endBalance)}</td>
-                    <td className="px-3 py-2">{formatCurrency(row.endBalanceReal)}</td>
-                  </tr>
-                ))}
-                {rows.length === 0 ? (
-                  <tr>
-                    <td className="px-3 py-4 text-slate-400" colSpan={7}>
-                      No monthly rows available.
-                    </td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="mt-3 grid gap-3 md:grid-cols-3">
-            <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
-              <div className="text-xs uppercase tracking-wide text-slate-400">Average Monthly Interest</div>
-              <div className="mt-1 text-lg font-semibold">{formatCurrency(rows.length > 0 ? metrics.totalInterest / rows.length : 0)}</div>
-            </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
-              <div className="text-xs uppercase tracking-wide text-slate-400">Average Monthly Net Change</div>
-              <div className="mt-1 text-lg font-semibold">{formatCurrency(rows.length > 0 ? metrics.delta / rows.length : 0)}</div>
-            </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
-              <div className="text-xs uppercase tracking-wide text-slate-400">Months Simulated</div>
-              <div className="mt-1 text-lg font-semibold">{formatNumber(rows.length)}</div>
-            </div>
-          </div>
-        </section>
-
-        <section className="mt-5 rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
-          <h2 className="mb-3 text-lg font-medium">Persistence</h2>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className="rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800"
-              onClick={downloadExport}
-            >
-              Export JSON
-            </button>
-            <label className="cursor-pointer rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800">
-              Import JSON
-              <input className="hidden" type="file" accept="application/json" onChange={onImportFile} />
-            </label>
-            <button
-              type="button"
-              className="rounded-lg border border-amber-700 px-3 py-1.5 text-sm text-amber-300 hover:bg-amber-950/30"
-              onClick={resetDefaults}
-            >
-              Reset Defaults
-            </button>
-          </div>
-          {importError ? <p className="mt-2 text-sm text-rose-300">{importError}</p> : null}
-        </section>
       </div>
     </div>
   );
@@ -1281,7 +1362,7 @@ interface MetricCardProps {
 
 function MetricCard({ label, value }: MetricCardProps) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+    <div className="rounded-xl flex flex-col justify-around border border-slate-800 bg-slate-950/50 p-3">
       <div className="text-xs uppercase tracking-wide text-slate-400">{label}</div>
       <div className="mt-1 text-lg font-semibold">{value}</div>
     </div>

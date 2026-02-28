@@ -207,6 +207,37 @@ describe('App', () => {
     expect(await screen.findByText(/Import failed/i)).toBeInTheDocument();
   });
 
+  it('switches account metrics table between monthly, quarterly, and annual views', async () => {
+    const state = baseState();
+    state.projectionYears = 1;
+    state.accounts = [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        type: 'asset',
+        startingBalance: 0,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 100,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(screen.getByRole('columnheader', { name: 'Month' })).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Account Metrics View'), 'quarterly');
+    expect(screen.getByRole('columnheader', { name: 'Quarter' })).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Account Metrics View'), 'annual');
+    expect(screen.getByRole('columnheader', { name: 'Year' })).toBeInTheDocument();
+  });
+
   it('uses duration-based event inputs instead of raw month-index end fields', async () => {
     const state = baseState();
     state.accounts = [
