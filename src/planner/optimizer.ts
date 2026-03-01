@@ -726,11 +726,8 @@ const refineSplitPercentages = (
           continue;
         }
 
-        if (compareMetrics(trialMetrics, currentMetrics) < 0) {
-          continue;
-        }
-
-        if (compareMetrics(trialMetrics, currentMetrics) > 0) {
+        const comparison = compareMetrics(trialMetrics, currentMetrics);
+        if (comparison < 0) {
           currentPercentages = trialPercentages;
           currentAmounts = trialAmounts;
           currentMetrics = trialMetrics;
@@ -804,7 +801,7 @@ const refineFullCandidateLocally = (
           continue;
         }
 
-        if (compareMetrics(trialMetrics, currentMetrics) > 0) {
+        if (compareMetrics(trialMetrics, currentMetrics) < 0) {
           currentAccounts = trialAccounts;
           currentMetrics = trialMetrics;
           improved = true;
@@ -831,7 +828,7 @@ const refineFullCandidateLocally = (
       if (!trialMetrics) {
         continue;
       }
-      if (compareMetrics(trialMetrics, currentMetrics) > 0) {
+      if (compareMetrics(trialMetrics, currentMetrics) < 0) {
         currentAccounts = trialAccounts;
         currentMetrics = trialMetrics;
         improved = true;

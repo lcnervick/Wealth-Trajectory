@@ -28,6 +28,215 @@ const accountTypeLabel: Record<Account['type'], string> = {
   bucket: 'Bucket',
 };
 
+const accountTypeBadgeClass: Record<Account['type'], string> = {
+  debt: 'border-rose-700/70 bg-rose-950/40 text-rose-200',
+  asset: 'border-emerald-700/70 bg-emerald-950/40 text-emerald-200',
+  bucket: 'border-amber-700/70 bg-amber-950/40 text-amber-200',
+};
+
+interface InfoContent {
+  title: string;
+  details: string[];
+}
+
+const FIELD_INFO: Record<string, InfoContent> = {
+  projection_years: {
+    title: 'Projection Years',
+    details: [
+      'Sets how long the simulation runs in monthly steps.',
+      'Longer horizons amplify compounding and long-term debt effects.',
+    ],
+  },
+  monthly_income: {
+    title: 'Monthly Income',
+    details: [
+      'Base monthly income used for cash-flow calculations.',
+      'Higher income increases available residual for debt, assets, and buckets.',
+    ],
+  },
+  income_growth_pct: {
+    title: 'Annual Income Growth %',
+    details: [
+      'Annual income growth applied monthly as a compounded rate.',
+      'Higher growth expands future cash flow and snowball capacity.',
+    ],
+  },
+  monthly_bills: {
+    title: 'Monthly Bills',
+    details: [
+      'Fixed monthly bills deducted before residual allocation.',
+      'Higher bills reduce funds available for contributions and debt payoff.',
+    ],
+  },
+  tithing_pct: {
+    title: 'Tithing %',
+    details: [
+      'Percent of monthly income allocated before residual is calculated.',
+      'Increasing this lowers remaining cash available to the planner.',
+    ],
+  },
+  consumables_value: {
+    title: 'Consumables',
+    details: [
+      'Flexible spending set as either a dollar amount or percent of income.',
+      'This is deducted before bucket/snowball allocations each month.',
+      'Use the $ / % buttons to switch between fixed dollars and percent of monthly income.',
+      'Auto-Calc fills this field with whatever is left after income, tithing, bills, and the Growth Bucket target.',
+    ],
+  },
+  growth_bucket_value: {
+    title: 'Growth Bucket',
+    details: [
+      'Dynamic monthly pool available for snowball-enabled accounts.',
+      'It is capped by remaining residual, so over-targets are trimmed automatically.',
+      'Use the $ / % buttons to switch between fixed dollars and percent of monthly income.',
+      'Auto-Calc fills this field with whatever is left after income, tithing, bills, and Consumables.',
+    ],
+  },
+  optimizer_preview: {
+    title: 'Optimizer Preview',
+    details: [
+      'The slider is sorted by end-horizon net worth from lowest (0) to highest (100).',
+      'Time-Weighted Score rewards net-worth gains that happen earlier in the timeline.',
+      'Debt Exposure Score (1-10) summarizes debt burden over time; higher is better (less debt drag).',
+      'Asset Growth Score (1-10) summarizes asset build-up over time; higher is better.',
+    ],
+  },
+  account_name: {
+    title: 'Account Name',
+    details: [
+      'Display label for this account across cards, tables, and events.',
+      'Changing the name does not change calculations.',
+    ],
+  },
+  account_starting_balance: {
+    title: 'Starting Balance',
+    details: [
+      'Beginning balance at month 0 of the projection.',
+      'Debt balances are owed amounts; assets/buckets are owned balances.',
+    ],
+  },
+  account_annual_rate: {
+    title: 'Annual Rate %',
+    details: [
+      'Annual interest/return rate for this account.',
+      'Debt rates grow owed balances; asset/bucket rates grow invested balances.',
+    ],
+  },
+  account_monthly_amount: {
+    title: 'Monthly Amount',
+    details: [
+      'For debt accounts this is monthly payment; for asset/bucket accounts this is monthly contribution.',
+      'If snowball is enabled, this acts as a target amount drawn from the growth bucket.',
+    ],
+  },
+  account_min_amount: {
+    title: 'Min Payment / Min Contribution',
+    details: [
+      'Optimizer floor used to prevent suggestions below this monthly amount (debt-focused use).',
+      'It does not directly force projection math outside optimizer logic.',
+    ],
+  },
+  account_type: {
+    title: 'Account Type',
+    details: [
+      'Chooses debt, asset, or bucket behavior.',
+      'Type determines sign conventions and whether amounts are payments or contributions.',
+    ],
+  },
+  account_compounding: {
+    title: 'Compounding',
+    details: [
+      'Selects monthly or daily compounding for interest/returns.',
+      'Daily uses month-length/day-count math and can change month-to-month results.',
+    ],
+  },
+  account_enabled: {
+    title: 'Enabled',
+    details: [
+      'Enabled accounts are included in projections and totals.',
+      'Disabled accounts remain in the list but are ignored by simulation and optimizer edits.',
+    ],
+  },
+  account_snowball: {
+    title: 'Snowball',
+    details: [
+      'When enabled, this account draws from the growth bucket in list order.',
+      'When disabled, it uses its fixed monthly amount directly outside snowball sequencing.',
+    ],
+  },
+  metrics_view: {
+    title: 'Metrics View',
+    details: [
+      'Changes the selected-account table aggregation to monthly, quarterly, or annual periods.',
+      'The underlying simulation is still monthly; this only changes presentation.',
+    ],
+  },
+  event_name: {
+    title: 'Event Name',
+    details: [
+      'Label for the scheduled event.',
+      'Name is descriptive only and does not affect calculations.',
+    ],
+  },
+  event_target: {
+    title: 'Target Account',
+    details: [
+      'The account that receives this event amount.',
+      'Credits/debits are interpreted by account type using debt/asset sign rules.',
+    ],
+  },
+  event_kind: {
+    title: 'Event Kind',
+    details: [
+      'Credit or debit event direction.',
+      'For debt accounts, credits reduce balance; debits increase balance.',
+    ],
+  },
+  event_amount: {
+    title: 'Event Amount',
+    details: [
+      'Absolute amount applied when the event is active for a month.',
+      'Combined with frequency/timing to produce recurring or one-time balance changes.',
+    ],
+  },
+  event_frequency: {
+    title: 'Event Frequency',
+    details: [
+      'How often the event applies: monthly, yearly, or one-time.',
+      'Frequency controls which extra timing fields are used.',
+    ],
+  },
+  event_month_of_year: {
+    title: 'Month Of Year',
+    details: [
+      'For yearly events, selects which calendar month receives the event.',
+      'Value should be 1 through 12.',
+    ],
+  },
+  event_occurs_after: {
+    title: 'Occurs After (Months)',
+    details: [
+      'For one-time events, sets how many months after start the event occurs.',
+      'Only one month is affected.',
+    ],
+  },
+  event_start_after: {
+    title: 'Start After (Months)',
+    details: [
+      'Sets when a recurring event begins relative to projection start.',
+      'Useful for delayed reimbursements or planned future changes.',
+    ],
+  },
+  event_duration: {
+    title: 'Duration',
+    details: [
+      'Controls how long a recurring event remains active.',
+      'Uses months for monthly frequency and years for yearly frequency.',
+    ],
+  },
+};
+
 const ensureSelection = (currentId: string, fallbackIds: string[]): string => {
   if (fallbackIds.length === 0) {
     return '';
@@ -511,6 +720,17 @@ function App() {
   const [dropTargetAccountId, setDropTargetAccountId] = useState<string>('');
   const [openMenuAccountId, setOpenMenuAccountId] = useState<string>('');
   const [menuPosition, setMenuPosition] = useState<PopoverPosition>({ left: 8, top: 8 });
+  const [activeInfoKey, setActiveInfoKey] = useState<string | null>(null);
+  const [dismissedWarnings, setDismissedWarnings] = useState<string[]>([]);
+  const [collapsedSections, setCollapsedSections] = useState<{
+    cashFlow: boolean;
+    accounts: boolean;
+    events: boolean;
+  }>({
+    cashFlow: false,
+    accounts: false,
+    events: false,
+  });
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
@@ -597,6 +817,37 @@ function App() {
     };
   }, [isOptimizing]);
 
+  useEffect(() => {
+    if (!activeInfoKey) {
+      return;
+    }
+
+    const onEscape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setActiveInfoKey(null);
+      }
+    };
+
+    window.addEventListener('keydown', onEscape);
+    return () => {
+      window.removeEventListener('keydown', onEscape);
+    };
+  }, [activeInfoKey]);
+
+  useEffect(() => {
+    const onWheel = (): void => {
+      const activeElement = document.activeElement;
+      if (activeElement instanceof HTMLInputElement && activeElement.type === 'number') {
+        activeElement.blur();
+      }
+    };
+
+    window.addEventListener('wheel', onWheel, { capture: true });
+    return () => {
+      window.removeEventListener('wheel', onWheel, { capture: true });
+    };
+  }, []);
+
   const rows = useMemo(() => getAccountRows(projection, selectedAccountId), [projection, selectedAccountId]);
   const tableRows = useMemo(() => aggregateProjectionRows(rows, metricsView), [rows, metricsView]);
 
@@ -635,6 +886,15 @@ function App() {
     const allWarnings = [...validatePlannerState(state), ...projection.warnings];
     return [...new Set(allWarnings)];
   }, [state, projection.warnings]);
+  const visibleWarnings = useMemo(
+    () => warnings.filter((warning) => !dismissedWarnings.includes(warning)),
+    [warnings, dismissedWarnings],
+  );
+
+  useEffect(() => {
+    setDismissedWarnings((prev) => prev.filter((warning) => warnings.includes(warning)));
+  }, [warnings]);
+
   const projectionTotals = useMemo(() => getProjectionTotals(projection), [projection]);
   const selectedOptimizeCandidate = useMemo(() => {
     if (!optimizePreview) {
@@ -887,6 +1147,22 @@ function App() {
     setOpenMenuAccountId('');
   };
 
+  const openInfo = (key: string): void => {
+    setActiveInfoKey(key);
+  };
+
+  const closeInfo = (): void => {
+    setActiveInfoKey(null);
+  };
+
+  const dismissWarning = (warning: string): void => {
+    setDismissedWarnings((prev) => (prev.includes(warning) ? prev : [...prev, warning]));
+  };
+
+  const toggleSection = (section: 'cashFlow' | 'accounts' | 'events'): void => {
+    setCollapsedSections((prev) => ({ ...prev, [section]: !prev[section] }));
+  };
+
   useEffect(() => {
     if (!openMenuAccountId) {
       return;
@@ -1060,6 +1336,7 @@ function App() {
     ? 'border-cyan-700 bg-cyan-950/30 text-cyan-100'
     : 'border-emerald-700 bg-emerald-950/30 text-emerald-100';
   const optimizerActivePhrase = optimizerPhraseCycle[optimizerPhraseIndex] ?? 'Optimizing your plan...';
+  const activeInfo = activeInfoKey ? FIELD_INFO[activeInfoKey] : null;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -1071,29 +1348,66 @@ function App() {
           </p>
         </header>
 
+        {visibleWarnings.length > 0 ? (
+          <div className="fixed left-1/2 top-3 z-[55] flex w-[min(900px,calc(100%-1rem))] -translate-x-1/2 flex-col gap-2">
+            {visibleWarnings.map((warning) => (
+              <div key={warning} className="rounded-xl border border-amber-700 bg-amber-950/90 px-3 py-2 text-sm text-amber-100 shadow-lg">
+                <div className="flex items-start justify-between gap-3">
+                  <p>{warning}</p>
+                  <button
+                    type="button"
+                    aria-label={`Dismiss warning: ${warning}`}
+                    className="rounded-md border border-amber-600 px-2 py-0.5 text-xs text-amber-100 hover:bg-amber-900/70"
+                    onClick={() => dismissWarning(warning)}
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
         <section className="grid gap-5 xl:grid-cols-[2fr_1fr]">
           <div className="space-y-5">
             <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
-              <h2 className="mb-3 text-lg font-medium">Cash Flow Inputs</h2>
-              <div className="grid gap-3 md:grid-cols-2">
+              <button
+                type="button"
+                className="mb-3 flex items-center gap-2 text-left"
+                onClick={() => toggleSection('cashFlow')}
+                aria-expanded={!collapsedSections.cashFlow}
+                aria-controls="cash-flow-section"
+              >
+                <span className="text-slate-300">{collapsedSections.cashFlow ? '▸' : '▾'}</span>
+                <h2 className="text-lg font-medium">Cash Flow Inputs</h2>
+              </button>
+              {!collapsedSections.cashFlow ? (
+                <div id="cash-flow-section">
+                  <div className="grid gap-3 md:grid-cols-2">
                 <label className="text-sm">
-                  Monthly Income
+                  <span className="flex items-start justify-between gap-2">
+                    <span>Monthly Income</span>
+                    <InfoButton onClick={() => openInfo('monthly_income')} ariaLabel="Monthly Income info" />
+                  </span>
                   <input
                     aria-label="Monthly Income"
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
                     type="number"
-                    step="0.01"
+                    step="1"
                     value={state.incomeMonthly}
                     onChange={(event) => updateState((prev) => ({ ...prev, incomeMonthly: toNumber(event.target.value) }))}
                   />
                 </label>
                 <label className="text-sm">
-                  Annual Income Growth %
+                  <span className="flex items-start justify-between gap-2">
+                    <span>Annual Income Growth %</span>
+                    <InfoButton onClick={() => openInfo('income_growth_pct')} ariaLabel="Annual Income Growth info" />
+                  </span>
                   <input
                     aria-label="Annual Income Growth %"
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
                     type="number"
-                    step="0.01"
+                    step="1"
                     value={state.incomeAnnualGrowthPct}
                     onChange={(event) =>
                       updateState((prev) => ({ ...prev, incomeAnnualGrowthPct: toNumber(event.target.value) }))
@@ -1101,23 +1415,29 @@ function App() {
                   />
                 </label>
                 <label className="text-sm">
-                  Monthly Bills
+                  <span className="flex items-start justify-between gap-2">
+                    <span>Monthly Bills</span>
+                    <InfoButton onClick={() => openInfo('monthly_bills')} ariaLabel="Monthly Bills info" />
+                  </span>
                   <input
                     aria-label="Monthly Bills"
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
                     type="number"
-                    step="0.01"
+                    step="1"
                     value={state.billsMonthly}
                     onChange={(event) => updateState((prev) => ({ ...prev, billsMonthly: toNumber(event.target.value) }))}
                   />
                 </label>
                 <label className="text-sm">
-                  Tithing %
+                  <span className="flex items-start justify-between gap-2">
+                    <span>Tithing %</span>
+                    <InfoButton onClick={() => openInfo('tithing_pct')} ariaLabel="Tithing info" />
+                  </span>
                   <input
                     aria-label="Tithing %"
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
                     type="number"
-                    step="0.01"
+                    step="1"
                     min={0}
                     max={100}
                     value={state.tithingPct}
@@ -1128,7 +1448,7 @@ function App() {
                 </label>
               </div>
 
-              <div className="mt-3 space-y-3">
+                  <div className="mt-3 space-y-3">
                 <ValueModeField
                   label="Consumables"
                   value={state.consumablesValue}
@@ -1141,6 +1461,7 @@ function App() {
                   }
                   onModeChange={switchConsumablesMode}
                   onAutoCalc={autoCalcConsumables}
+                  onInfo={() => openInfo('consumables_value')}
                 />
                 <ValueModeField
                   label="Growth Bucket"
@@ -1154,9 +1475,13 @@ function App() {
                   }
                   onModeChange={switchBucketMode}
                   onAutoCalc={autoCalcBucket}
+                  onInfo={() => openInfo('growth_bucket_value')}
                 />
+                  </div>
+                </div>
+              ) : null}
               </div>
-            </div>
+            
 
             <div className="sticky top-4 z-20 rounded-2xl border border-cyan-800 bg-cyan-950/20 p-4 backdrop-blur">
               <div className="flex items-center justify-between gap-3">
@@ -1203,12 +1528,19 @@ function App() {
 
             <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <div className="mb-3 grid items-center gap-2 md:grid-cols-[1fr_auto_1fr]">
-                <div className="flex items-center gap-2 md:justify-self-start">
+                <button
+                  type="button"
+                  className="flex items-center gap-2 text-left md:justify-self-start"
+                  onClick={() => toggleSection('accounts')}
+                  aria-expanded={!collapsedSections.accounts}
+                  aria-controls="accounts-section"
+                >
+                  <span className="text-slate-300">{collapsedSections.accounts ? '▸' : '▾'}</span>
                   <h2 className="text-lg font-medium">Accounts</h2>
                   <span className={`rounded-full border px-2 py-0.5 text-xs ${plannerModeClassName}`}>
                     {plannerModeLabel}
                   </span>
-                </div>
+                </button>
                 <div className="flex items-center justify-center gap-4 md:justify-self-center">
                   <button
                     className="rounded-lg border border-cyan-700 px-3 py-1.5 text-sm text-cyan-200 hover:bg-cyan-950/30 disabled:cursor-not-allowed disabled:opacity-40"
@@ -1237,17 +1569,20 @@ function App() {
                   </button>
                 </div>
               </div>
-              {optimizerNotice ? (
+              {!collapsedSections.accounts && optimizerNotice ? (
                 <div className="mb-3 rounded-lg border border-amber-700 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
                   {optimizerNotice}
                 </div>
               ) : null}
 
-              {optimizePreview && selectedOptimizeCandidate ? (
+              {!collapsedSections.accounts && optimizePreview && selectedOptimizeCandidate ? (
                 <div className="mb-3 rounded-xl border border-cyan-800 bg-cyan-950/20 p-3">
                   <div className="flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-sm font-medium text-cyan-100">Optimizer Preview</div>
+                      <div className="flex items-center gap-2 text-sm font-medium text-cyan-100">
+                        <span>Optimizer Preview</span>
+                        <InfoButton onClick={() => openInfo('optimizer_preview')} ariaLabel="Optimizer Preview info" />
+                      </div>
                       <div className="text-xs text-cyan-300">
                         Slider is ordered by end net worth: 0 = lowest candidate, 100 = highest candidate.
                       </div>
@@ -1334,17 +1669,13 @@ function App() {
                 </div>
               ) : null}
 
-              <div className="space-y-2 overflow-x-auto">
+              {!collapsedSections.accounts ? (
+              <div id="accounts-section" className="space-y-2 overflow-x-auto">
                 {state.accounts.map((account) => {
                   const amount = getMonthlyAmount(account);
                   const isDropTarget = dropTargetAccountId === account.id && draggedAccountId !== account.id;
                   const minAmountLabel = account.type === 'debt' ? 'Min Payment' : 'Min Contribution';
-                  const typeBadgeClass =
-                    account.type === 'debt'
-                      ? 'border-rose-700/70 bg-rose-950/40 text-rose-200'
-                      : account.type === 'asset'
-                        ? 'border-emerald-700/70 bg-emerald-950/40 text-emerald-200'
-                        : 'border-amber-700/70 bg-amber-950/40 text-amber-200';
+                  const typeBadgeClass = accountTypeBadgeClass[account.type];
 
                   return (
                     <div
@@ -1371,21 +1702,23 @@ function App() {
                           ::
                         </button>
                         <label className="text-xs uppercase tracking-wide text-slate-400">
-                          <span className="flex items-center gap-2">
-                            <span>Name</span>
-                            <span className={`rounded-md border px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal ${typeBadgeClass}`}>
-                              {accountTypeLabel[account.type]}
+                          <span className="flex items-start justify-between gap-2">
+                            <span className="flex items-center gap-2">
+                              <span>Name</span>
+                              <span className={`rounded-md border px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal ${typeBadgeClass}`}>
+                                {accountTypeLabel[account.type]}
+                              </span>
+                              {account.snowballEnabled ? (
+                                <span className="rounded-md border border-cyan-700/70 bg-cyan-950/40 px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal text-cyan-200">
+                                  Snowball
+                                </span>
+                              ) : null}
+                              {!account.enabled ? (
+                                <span className="rounded-md border border-slate-600 bg-slate-900/70 px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal text-slate-300">
+                                  Disabled
+                                </span>
+                              ) : null}
                             </span>
-                            {account.snowballEnabled ? (
-                              <span className="rounded-md border border-cyan-700/70 bg-cyan-950/40 px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal text-cyan-200">
-                                Snowball
-                              </span>
-                            ) : null}
-                            {!account.enabled ? (
-                              <span className="rounded-md border border-slate-600 bg-slate-900/70 px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal text-slate-300">
-                                Disabled
-                              </span>
-                            ) : null}
                           </span>
                           <input
                             aria-label={`Account Name ${account.id}`}
@@ -1395,12 +1728,15 @@ function App() {
                           />
                         </label>
                         <label className="text-xs uppercase tracking-wide text-slate-400">
-                          Starting Balance
+                          <span className="flex items-start justify-between gap-2">
+                            <span>Starting Balance</span>
+                            <InfoButton onClick={() => openInfo('account_starting_balance')} ariaLabel="Starting Balance info" />
+                          </span>
                           <input
                             aria-label={`Starting Balance ${account.id}`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"
                             type="number"
-                            step="0.01"
+                            step="1"
                             value={account.startingBalance}
                             onChange={(event) =>
                               updateAccount(account.id, (prev) => ({ ...prev, startingBalance: toNumber(event.target.value) }))
@@ -1408,12 +1744,15 @@ function App() {
                           />
                         </label>
                         <label className="text-xs uppercase tracking-wide text-slate-400">
-                          Annual Rate %
+                          <span className="flex items-start justify-between gap-2">
+                            <span>Annual Rate %</span>
+                            <InfoButton onClick={() => openInfo('account_annual_rate')} ariaLabel="Annual Rate info" />
+                          </span>
                           <input
                             aria-label={`Annual Rate ${account.id}`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"
                             type="number"
-                            step="0.01"
+                            step="1"
                             value={account.annualRatePct}
                             onChange={(event) =>
                               updateAccount(account.id, (prev) => ({ ...prev, annualRatePct: toNumber(event.target.value) }))
@@ -1421,12 +1760,15 @@ function App() {
                           />
                         </label>
                         <label className="text-xs uppercase tracking-wide text-slate-400">
-                          Monthly Amount
+                          <span className="flex items-start justify-between gap-2">
+                            <span>Monthly Amount</span>
+                            <InfoButton onClick={() => openInfo('account_monthly_amount')} ariaLabel="Monthly Amount info" />
+                          </span>
                           <input
                             aria-label={`Monthly Amount ${account.id}`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"
                             type="number"
-                            step="0.01"
+                            step="1"
                             value={amount}
                             onChange={(event) =>
                               updateAccount(account.id, (prev) => withMonthlyAmount(prev, toNumber(event.target.value)))
@@ -1434,13 +1776,16 @@ function App() {
                           />
                         </label>
                         <label className="text-xs uppercase tracking-wide text-slate-400">
-                          {minAmountLabel}
+                          <span className="flex items-start justify-between gap-2">
+                            <span>{minAmountLabel}</span>
+                            <InfoButton onClick={() => openInfo('account_min_amount')} ariaLabel={`${minAmountLabel} info`} />
+                          </span>
                           <input
                             aria-label={`${minAmountLabel} Inline ${account.id}`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
                             type="number"
                             min={0}
-                            step="0.01"
+                            step="1"
                             disabled={account.type !== 'debt'}
                             value={account.type === 'debt' ? (account.optimizerMinPaymentMonthly ?? account.monthlyPayment) : ''}
                             onChange={(event) =>
@@ -1475,7 +1820,10 @@ function App() {
                               className="fixed z-50 max-h-[calc(100vh-16px)] w-56 overflow-y-auto rounded-lg border border-slate-700 bg-slate-900 p-3 shadow-xl"
                             >
                             <label className="block text-xs uppercase tracking-wide text-slate-400">
-                              Type
+                              <span className="flex items-start justify-between gap-2">
+                                <span>Type</span>
+                                <InfoButton onClick={() => openInfo('account_type')} ariaLabel="Account Type info" />
+                              </span>
                               <select
                                 aria-label={`Account Type ${account.id}`}
                                 className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
@@ -1491,7 +1839,10 @@ function App() {
                             </label>
 
                             <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
-                              Compounding
+                              <span className="flex items-start justify-between gap-2">
+                                <span>Compounding</span>
+                                <InfoButton onClick={() => openInfo('account_compounding')} ariaLabel="Compounding info" />
+                              </span>
                               <select
                                 aria-label={`Compounding ${account.id}`}
                                 className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
@@ -1508,39 +1859,48 @@ function App() {
                               </select>
                             </label>
 
-                            <label className="mt-3 flex items-center gap-2 text-sm text-slate-200">
-                              <input
-                                aria-label={`Enabled ${account.id}`}
-                                type="checkbox"
-                                checked={account.enabled}
-                                onChange={(event) =>
-                                  updateAccount(account.id, (prev) => ({ ...prev, enabled: event.target.checked }))
-                                }
-                              />
-                              Enabled
-                            </label>
+                            <div className="mt-3 flex items-center justify-between gap-2 text-sm text-slate-200">
+                              <label className="flex items-center gap-2">
+                                <input
+                                  aria-label={`Enabled ${account.id}`}
+                                  type="checkbox"
+                                  checked={account.enabled}
+                                  onChange={(event) =>
+                                    updateAccount(account.id, (prev) => ({ ...prev, enabled: event.target.checked }))
+                                  }
+                                />
+                                Enabled
+                              </label>
+                              <InfoButton onClick={() => openInfo('account_enabled')} ariaLabel="Enabled info" />
+                            </div>
 
-                            <label className="mt-2 flex items-center gap-2 text-sm text-slate-200">
-                              <input
-                                aria-label={`Snowball ${account.id}`}
-                                type="checkbox"
-                                checked={account.snowballEnabled}
-                                onChange={(event) =>
-                                  updateAccount(account.id, (prev) => ({ ...prev, snowballEnabled: event.target.checked }))
-                                }
-                              />
-                              Snowball
-                            </label>
+                            <div className="mt-2 flex items-center justify-between gap-2 text-sm text-slate-200">
+                              <label className="flex items-center gap-2">
+                                <input
+                                  aria-label={`Snowball ${account.id}`}
+                                  type="checkbox"
+                                  checked={account.snowballEnabled}
+                                  onChange={(event) =>
+                                    updateAccount(account.id, (prev) => ({ ...prev, snowballEnabled: event.target.checked }))
+                                  }
+                                />
+                                Snowball
+                              </label>
+                              <InfoButton onClick={() => openInfo('account_snowball')} ariaLabel="Snowball info" />
+                            </div>
 
                             {account.type === 'debt' ? (
                               <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
-                                Min Payment
+                                <span className="flex items-start justify-between gap-2">
+                                  <span>Min Payment</span>
+                                  <InfoButton onClick={() => openInfo('account_min_amount')} ariaLabel="Min Payment info" />
+                                </span>
                                 <input
                                   aria-label={`Min Payment ${account.id}`}
                                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
                                   type="number"
                                   min={0}
-                                  step="0.01"
+                                  step="1"
                                   value={account.optimizerMinPaymentMonthly ?? account.monthlyPayment}
                                   onChange={(event) =>
                                     updateAccount(account.id, (prev) => ({
@@ -1598,11 +1958,21 @@ function App() {
                   );
                 })}
               </div>
+              ) : null}
             </div>
 
             <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <div className="mb-3 flex items-center justify-between">
-                <h2 className="text-lg font-medium">Scheduled Events</h2>
+                <button
+                  type="button"
+                  className="flex items-center gap-2 text-left"
+                  onClick={() => toggleSection('events')}
+                  aria-expanded={!collapsedSections.events}
+                  aria-controls="events-section"
+                >
+                  <span className="text-slate-300">{collapsedSections.events ? '▸' : '▾'}</span>
+                  <h2 className="text-lg font-medium">Scheduled Events</h2>
+                </button>
                 <button
                   className="rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800"
                   type="button"
@@ -1619,10 +1989,10 @@ function App() {
                 </button>
               </div>
 
-              {state.events.length === 0 ? (
+              {!collapsedSections.events ? state.events.length === 0 ? (
                 <p className="text-sm text-slate-400">No events configured.</p>
               ) : (
-                <div className="space-y-3">
+                <div id="events-section" className="space-y-3">
                   {state.events.map((eventItem) => (
                     <div key={eventItem.id} className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
                       <div className="grid gap-3 md:grid-cols-4">
@@ -1636,7 +2006,10 @@ function App() {
                           />
                         </label>
                         <label className="text-xs uppercase tracking-wide text-slate-400">
-                          Target Account
+                          <span className="flex items-start justify-between gap-2">
+                            <span>Target Account</span>
+                            <InfoButton onClick={() => openInfo('event_target')} ariaLabel="Target Account info" />
+                          </span>
                           <select
                             aria-label={`Target Account ${eventItem.id}`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
@@ -1653,7 +2026,10 @@ function App() {
                           </select>
                         </label>
                         <label className="text-xs uppercase tracking-wide text-slate-400">
-                          Kind
+                          <span className="flex items-start justify-between gap-2">
+                            <span>Kind</span>
+                            <InfoButton onClick={() => openInfo('event_kind')} ariaLabel="Event Kind info" />
+                          </span>
                           <select
                             aria-label={`Kind ${eventItem.id}`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
@@ -1667,18 +2043,24 @@ function App() {
                           </select>
                         </label>
                         <label className="text-xs uppercase tracking-wide text-slate-400">
-                          Amount
+                          <span className="flex items-start justify-between gap-2">
+                            <span>Amount</span>
+                            <InfoButton onClick={() => openInfo('event_amount')} ariaLabel="Event Amount info" />
+                          </span>
                           <input
                             aria-label={`Amount ${eventItem.id}`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                             type="number"
-                            step="0.01"
+                            step="1"
                             value={eventItem.amount}
                             onChange={(event) => updateEvent(eventItem.id, (prev) => ({ ...prev, amount: toNumber(event.target.value) }))}
                           />
                         </label>
                         <label className="text-xs uppercase tracking-wide text-slate-400">
-                          Frequency
+                          <span className="flex items-start justify-between gap-2">
+                            <span>Frequency</span>
+                            <InfoButton onClick={() => openInfo('event_frequency')} ariaLabel="Event Frequency info" />
+                          </span>
                           <select
                             aria-label={`Frequency ${eventItem.id}`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
@@ -1700,11 +2082,15 @@ function App() {
                         </label>
                         {eventItem.frequency === 'yearly' ? (
                           <label className="text-xs uppercase tracking-wide text-slate-400">
-                            Month Of Year (1-12)
+                            <span className="flex items-start justify-between gap-2">
+                              <span>Month Of Year (1-12)</span>
+                              <InfoButton onClick={() => openInfo('event_month_of_year')} ariaLabel="Event Month Of Year info" />
+                            </span>
                             <input
                               aria-label={`Month Of Year ${eventItem.id}`}
                               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                               type="number"
+                              step="1"
                               min={1}
                               max={12}
                               value={eventItem.monthOfYear ?? 1}
@@ -1719,11 +2105,15 @@ function App() {
                         ) : null}
                         {eventItem.frequency === 'one_time' ? (
                           <label className="text-xs uppercase tracking-wide text-slate-400">
-                            Occurs After (Months)
+                            <span className="flex items-start justify-between gap-2">
+                              <span>Occurs After (Months)</span>
+                              <InfoButton onClick={() => openInfo('event_occurs_after')} ariaLabel="Event Occurs After info" />
+                            </span>
                             <input
                               aria-label={`Occurs After ${eventItem.id}`}
                               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                               type="number"
+                              step="1"
                               min={0}
                               value={eventItem.oneTimeMonthIndex ?? 0}
                               onChange={(event) =>
@@ -1743,11 +2133,15 @@ function App() {
                         ) : null}
                         {eventItem.frequency !== 'one_time' ? (
                           <label className="text-xs uppercase tracking-wide text-slate-400">
-                            Start After (Months)
+                            <span className="flex items-start justify-between gap-2">
+                              <span>Start After (Months)</span>
+                              <InfoButton onClick={() => openInfo('event_start_after')} ariaLabel="Event Start After info" />
+                            </span>
                             <input
                               aria-label={`Start After ${eventItem.id}`}
                               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                               type="number"
+                              step="1"
                               min={0}
                               value={eventItem.startMonthIndex}
                               onChange={(event) =>
@@ -1768,11 +2162,15 @@ function App() {
                         ) : null}
                         {eventItem.frequency !== 'one_time' ? (
                           <label className="text-xs uppercase tracking-wide text-slate-400">
-                            {eventItem.frequency === 'yearly' ? 'For (Years)' : 'For (Months)'}
+                            <span className="flex items-start justify-between gap-2">
+                              <span>{eventItem.frequency === 'yearly' ? 'For (Years)' : 'For (Months)'}</span>
+                              <InfoButton onClick={() => openInfo('event_duration')} ariaLabel="Event Duration info" />
+                            </span>
                             <input
                               aria-label={`Duration ${eventItem.id}`}
                               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                               type="number"
+                              step="1"
                               min={1}
                               value={getEventDurationUnits(eventItem, projectionHorizonMonths)}
                               onChange={(event) =>
@@ -1801,17 +2199,20 @@ function App() {
                     </div>
                   ))}
                 </div>
-              )}
+              ) : null}
             </div>
 
             <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <div className="flex items-center justify-between gap-3">
                 <h2 className="text-lg font-medium">{selectedAccountName} Metrics</h2>
                 <label className="text-xs uppercase tracking-wide text-slate-400">
-                  View
+                  <span className="flex items-start justify-between gap-2">
+                    <span>View</span>
+                    <InfoButton onClick={() => openInfo('metrics_view')} ariaLabel="Metrics View info" />
+                  </span>
                   <select
                     aria-label="Account Metrics View"
-                    className="ml-2 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
+                    className="mt-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                     value={metricsView}
                     onChange={(event) => setMetricsView(event.target.value as MetricsView)}
                   >
@@ -1919,11 +2320,15 @@ function App() {
               <div className="mb-3 flex items-center justify-between gap-3">
                 <h2 className="text-lg font-medium">End Balances ({state.projectionYears}y)</h2>
                 <label className="text-xs uppercase tracking-wide text-slate-400">
-                  Years
+                  <span className="flex items-start justify-between gap-2">
+                    <span>Years</span>
+                    <InfoButton onClick={() => openInfo('projection_years')} ariaLabel="Projection Years info" />
+                  </span>
                   <input
                     aria-label="Projection Years"
                     className="mt-1 w-24 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
                     type="number"
+                    step="1"
                     min={1}
                     value={state.projectionYears}
                     onChange={(event) =>
@@ -1936,7 +2341,9 @@ function App() {
               <div className="space-y-2">
                 {endBalances.map((item) => {
                   const active = item.accountId === selectedAccountId;
-                  const typeName = accountTypeLabel[item.accountType];
+                  const typeClass = accountTypeBadgeClass[item.accountType];
+                  const endBalanceClass = signedValueClass(item.endBalance, item.accountType === 'debt');
+                  const endRealClass = signedValueClass(item.endBalanceReal, item.accountType === 'debt');
 
                   return (
                     <button
@@ -1951,10 +2358,14 @@ function App() {
                       }`}
                       onClick={() => setSelectedAccountId(item.accountId)}
                     >
-                      <div className="text-sm text-slate-300">{typeName}</div>
-                      <div className="text-base font-semibold text-slate-100">{item.accountName}</div>
-                      <div className="mt-1 text-xl font-bold">{formatCurrency(item.endBalance)}</div>
-                      <div className="text-xs text-slate-400">Real: {formatCurrency(item.endBalanceReal)}</div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="text-base font-semibold text-slate-100">{item.accountName}</div>
+                        <span className={`rounded-md border px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal ${typeClass}`}>
+                          {accountTypeLabel[item.accountType]}
+                        </span>
+                      </div>
+                      <div className={`mt-1 text-xl font-bold ${endBalanceClass}`}>{formatCurrency(item.endBalance)}</div>
+                      <div className={`text-xs ${endRealClass}`}>Real: {formatCurrency(item.endBalanceReal)}</div>
                     </button>
                   );
                 })}
@@ -1973,18 +2384,34 @@ function App() {
               </ul>
             </div>
 
-            {warnings.length > 0 ? (
-              <div className="rounded-2xl border border-amber-800 bg-amber-950/30 p-4">
-                <h2 className="mb-2 text-lg font-medium text-amber-200">Warnings</h2>
-                <ul className="space-y-1 text-sm text-amber-100">
-                  {warnings.map((warning) => (
-                    <li key={warning}>- {warning}</li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
           </aside>
         </section>
+
+        {activeInfo ? (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm" onClick={closeInfo}>
+            <div
+              className="w-full max-w-xl rounded-2xl border border-cyan-800 bg-slate-900 p-5 shadow-2xl"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <h3 className="text-lg font-semibold text-cyan-100">{activeInfo.title}</h3>
+                <button
+                  type="button"
+                  aria-label="Close Info"
+                  className="rounded-lg border border-slate-700 px-2 py-1 text-sm text-slate-200 hover:bg-slate-800"
+                  onClick={closeInfo}
+                >
+                  Close
+                </button>
+              </div>
+              <div className="mt-3 space-y-2 text-sm text-slate-200">
+                {activeInfo.details.map((detail) => (
+                  <p key={detail}>{detail}</p>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {isOptimizing ? (
           <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm">
@@ -2019,21 +2446,26 @@ interface ValueModeFieldProps {
   onValueChange: (value: number) => void;
   onModeChange: (mode: 'amount' | 'percent_income') => void;
   onAutoCalc: () => void;
+  onInfo: () => void;
 }
 
-function ValueModeField({ label, value, mode, onValueChange, onModeChange, onAutoCalc }: ValueModeFieldProps) {
+function ValueModeField({ label, value, mode, onValueChange, onModeChange, onAutoCalc, onInfo }: ValueModeFieldProps) {
   const isPercent = mode === 'percent_income';
+  const inputId = `${label.toLowerCase().replace(/\s+/g, '-')}-value-input`;
 
   return (
-    <div>
-      <label className="text-sm">
-        {label}
-        <div className="mt-1 grid grid-cols-[1fr_auto] gap-2">
+    <div className="text-sm">
+      <div className="flex items-start justify-between gap-2">
+        <label htmlFor={inputId}>{label}</label>
+        <InfoButton onClick={onInfo} ariaLabel={`${label} info`} />
+      </div>
+      <div className="mt-1 grid grid-cols-[1fr_auto] gap-2">
           <input
+            id={inputId}
             aria-label={label}
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
             type="number"
-            step="0.01"
+            step="1"
             value={value}
             onChange={(event) => onValueChange(toNumber(event.target.value))}
           />
@@ -2066,8 +2498,26 @@ function ValueModeField({ label, value, mode, onValueChange, onModeChange, onAut
             </button>
           </div>
         </div>
-      </label>
     </div>
+  );
+}
+
+interface InfoButtonProps {
+  onClick: () => void;
+  ariaLabel: string;
+}
+
+function InfoButton({ onClick, ariaLabel }: InfoButtonProps) {
+  return (
+    <button
+      type="button"
+      aria-label="Open info"
+      title={ariaLabel}
+      className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-cyan-700/70 bg-cyan-950/30 text-[8px] font-semibold text-cyan-200 hover:bg-cyan-900/40"
+      onClick={onClick}
+    >
+      i
+    </button>
   );
 }
 
