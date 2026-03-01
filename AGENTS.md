@@ -32,10 +32,21 @@ The planner currently supports:
 - Snowballing logic using growth bucket as pool and processing accounts in list order.
 - Scheduled events (monthly/yearly/one-time) with account-level credit/debit effects.
 - Warning deduplication and debt-zero warning noise reduction.
+- Hybrid optimizer workflow:
+  - phase 1 surrogate search with aggregated growth pool
+  - phase 2 split-back + full-model refinement
+  - time-weighted net-worth ranking
+  - slider-based preview ordered by end net worth (`0` lowest -> `100` highest)
+  - live account-value preview while sliding
+  - cancel restores pre-optimize snapshot
+  - apply + single-snapshot undo
+  - optimize modal with fixed 7.5-second countdown/progress bar and 3 phrase slots (2.5s each)
+- Debt optimizer floor:
+  - per-debt `optimizerMinPaymentMonthly` used as optimizer payment floor
 - Persistence:
   - debounced localStorage autosave
   - JSON export/import
-  - normalization for legacy/invalid fields
+  - normalization for legacy/invalid fields (including optimizer settings)
 
 ## Core Domain Logic (Must Preserve)
 
@@ -67,6 +78,15 @@ The planner currently supports:
   - debt at zero is skipped
   - debt draw is capped to remaining debt balance; leftover continues to next account
 
+### Optimizer (Hybrid)
+
+- Objective is fixed to `time_weighted_net_worth`.
+- Candidate feasibility requires no negative `residualBeforeDynamic` month.
+- Enabled accounts are optimizer scope; disabled accounts remain unchanged and in place.
+- Optimizer may reorder enabled accounts and rewrite monthly amounts/snowball flags.
+- Final candidate metrics are always produced from full per-account projection (not surrogate only).
+- UI exposes debt/asset area as simplified 1-10 relative scores for readability.
+
 ### Real Values
 
 - Real values are inflation-adjusted purchasing-power estimates:
@@ -79,6 +99,8 @@ The planner currently supports:
 - Keep persisted schema backward compatible wherever possible.
 - Continue normalizing legacy `bucketMode: percent_residual -> percent_income`.
 - Keep `annualInflationRatePct` on state type/storage payload unless a versioned migration is explicitly introduced.
+- Keep `optimizerSettings` persisted and normalized with safe defaults.
+- Keep `optimizerMinPaymentMonthly` optional on accounts and normalize to `>= 0` or `undefined`.
 - When adding account fields, provide defaults in:
   - `defaults.ts`
   - `storage.ts` normalization
@@ -138,6 +160,7 @@ After coding:
 ## File Map
 
 - `src/App.tsx`: main UI and interaction orchestration
+- `src/data/optimizer-phrases.json`: editable phrase list used by optimizer modal
 - `src/planner/types.ts`: domain types/interfaces
 - `src/planner/projection.ts`: simulation engine
 - `src/planner/storage.ts`: load/save/import/export + normalization

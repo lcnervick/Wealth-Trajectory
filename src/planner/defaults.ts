@@ -1,5 +1,13 @@
-import type { Account, PlannerState } from './types';
+import type { Account, OptimizerSettings, PlannerState } from './types';
 import { uid } from './uid';
+
+export const DEFAULT_OPTIMIZER_SETTINGS: OptimizerSettings = {
+  amountStep: 50,
+  runtimeBudgetMs: 7000,
+  objectiveMode: 'time_weighted_net_worth',
+  residualPolicy: 'disallow_negative',
+  bucketTargetMode: 'fixed',
+};
 
 const createTemplateAccounts = (): Account[] => [
   {
@@ -11,6 +19,7 @@ const createTemplateAccounts = (): Account[] => [
     compoundingFrequency: 'monthly',
     monthlyContribution: 0,
     monthlyPayment: 0,
+    optimizerMinPaymentMonthly: 0,
     snowballEnabled: false,
     enabled: true,
   },
@@ -23,6 +32,7 @@ const createTemplateAccounts = (): Account[] => [
     compoundingFrequency: 'monthly',
     monthlyContribution: 0,
     monthlyPayment: 1575,
+    optimizerMinPaymentMonthly: 1575,
     snowballEnabled: false,
     enabled: true,
   },
@@ -35,6 +45,7 @@ const createTemplateAccounts = (): Account[] => [
     compoundingFrequency: 'monthly',
     monthlyContribution: 0,
     monthlyPayment: 2300,
+    optimizerMinPaymentMonthly: 2300,
     snowballEnabled: false,
     enabled: true,
   },
@@ -47,6 +58,7 @@ const createTemplateAccounts = (): Account[] => [
     compoundingFrequency: 'monthly',
     monthlyContribution: 630,
     monthlyPayment: 0,
+    optimizerMinPaymentMonthly: undefined,
     snowballEnabled: false,
     enabled: true,
   },
@@ -59,6 +71,7 @@ const createTemplateAccounts = (): Account[] => [
     compoundingFrequency: 'monthly',
     monthlyContribution: 470,
     monthlyPayment: 0,
+    optimizerMinPaymentMonthly: undefined,
     snowballEnabled: false,
     enabled: true,
   },
@@ -71,6 +84,7 @@ const createTemplateAccounts = (): Account[] => [
     compoundingFrequency: 'monthly',
     monthlyContribution: 475,
     monthlyPayment: 0,
+    optimizerMinPaymentMonthly: undefined,
     snowballEnabled: false,
     enabled: true,
   },
@@ -87,6 +101,7 @@ export const createDefaultPlannerState = (): PlannerState => ({
   tithingPct: 0,
   bucketMode: 'amount',
   bucketValue: 500,
+  optimizerSettings: { ...DEFAULT_OPTIMIZER_SETTINGS },
   accounts: createTemplateAccounts(),
   events: [],
 });

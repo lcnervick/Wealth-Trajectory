@@ -13,6 +13,13 @@ const sampleState: PlannerState = {
   tithingPct: 10,
   bucketMode: 'percent_income',
   bucketValue: 50,
+  optimizerSettings: {
+    amountStep: 50,
+    runtimeBudgetMs: 7000,
+    objectiveMode: 'time_weighted_net_worth',
+    residualPolicy: 'disallow_negative',
+    bucketTargetMode: 'fixed',
+  },
   accounts: [
     {
       id: 'acc-1',
@@ -23,6 +30,7 @@ const sampleState: PlannerState = {
       compoundingFrequency: 'monthly',
       monthlyContribution: 0,
       monthlyPayment: 1575,
+      optimizerMinPaymentMonthly: 1575,
       snowballEnabled: false,
       enabled: true,
     },
@@ -36,6 +44,7 @@ const sampleState: PlannerState = {
       amount: 40000,
       frequency: 'yearly',
       monthOfYear: 12,
+      oneTimeMonthIndex: undefined,
       startMonthIndex: 0,
       endMonthIndex: 47,
     },
@@ -83,5 +92,27 @@ describe('storage import/export', () => {
     const imported = importPlannerState(raw);
     expect(imported.accounts[0].compoundingFrequency).toBe('monthly');
     expect(imported.accounts[0].snowballEnabled).toBe(false);
+  });
+
+  it('normalizes optimizer settings and account floor defaults on import', () => {
+    const raw = JSON.stringify({
+      schemaVersion: 1,
+      state: {
+        ...sampleState,
+        optimizerSettings: {
+          amountStep: -10,
+          runtimeBudgetMs: 10,
+        },
+        accounts: sampleState.accounts.map((account) => ({
+          ...account,
+          optimizerMinPaymentMonthly: -100,
+        })),
+      },
+    });
+
+    const imported = importPlannerState(raw);
+    expect(imported.optimizerSettings?.amountStep).toBe(50);
+    expect(imported.optimizerSettings?.runtimeBudgetMs).toBe(500);
+    expect(imported.accounts[0].optimizerMinPaymentMonthly).toBe(0);
   });
 });

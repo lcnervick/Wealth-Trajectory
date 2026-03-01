@@ -15,6 +15,11 @@ export const validatePlannerState = (state: PlannerState): string[] => {
     ['Bucket value', state.bucketValue],
   ];
 
+  if (state.optimizerSettings) {
+    scalarChecks.push(['Optimizer amount step', state.optimizerSettings.amountStep]);
+    scalarChecks.push(['Optimizer runtime budget', state.optimizerSettings.runtimeBudgetMs]);
+  }
+
   for (const [label, value] of scalarChecks) {
     if (!finite(value)) {
       warnings.push(`${label} must be a finite number.`);
@@ -42,6 +47,14 @@ export const validatePlannerState = (state: PlannerState): string[] => {
 
     if (!values.every(finite)) {
       warnings.push(`Account "${account.name}" has invalid numeric values.`);
+    }
+
+    if (account.optimizerMinPaymentMonthly !== undefined && !finite(account.optimizerMinPaymentMonthly)) {
+      warnings.push(`Account "${account.name}" has invalid optimizer minimum payment.`);
+    }
+
+    if (account.optimizerMinPaymentMonthly !== undefined && account.optimizerMinPaymentMonthly < 0) {
+      warnings.push(`Account "${account.name}" optimizer minimum payment must be >= 0.`);
     }
 
     if (account.compoundingFrequency !== 'monthly' && account.compoundingFrequency !== 'daily') {

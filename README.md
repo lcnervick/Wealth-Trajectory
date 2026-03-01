@@ -28,6 +28,7 @@ This is a planning tool, not tax/legal/investment advice.
 - Unified monthly amount field (mapped to payment for debts, contribution for non-debts).
 - Growth-bucket-driven snowballing for selected accounts.
 - Account row reordering (drag handle + move up/down actions).
+- Hybrid deep optimizer preview (`Debt Priority 0..100`) with apply + single-snapshot undo.
 - Scheduled events (`monthly`, `yearly`, `one_time`) for reimbursements/lump sums.
 - End-balance cards that filter the detailed monthly table.
 
@@ -60,6 +61,15 @@ Configure:
 
 Mode toggles auto-convert the current value using monthly income at the time of switch.
 
+- `%` conversion is rounded to the nearest hundredth.
+- `$` conversion is floored to the nearest whole dollar.
+
+Each of those rows also has `Auto-Calc`, which sets the selected input to:
+
+- `monthly income - tithing - monthly bills - other row dollar amount`
+
+`Other row dollar amount` is always treated in dollars (converted from `%` when needed).
+
 ### 2) Configure Accounts
 
 Each account row contains:
@@ -68,6 +78,7 @@ Each account row contains:
 - starting balance
 - annual rate
 - monthly amount
+- optimizer min payment (debt rows)
 
 Open the vertical kebab menu for:
 
@@ -77,6 +88,34 @@ Open the vertical kebab menu for:
 - snowball toggle
 - move up/down
 - delete
+
+Use the Accounts header controls for:
+
+- `Optimize`: runs a deep hybrid search and opens a slider preview.
+- `Apply`: commits selected candidate order/snowball/monthly amount settings.
+- `Undo`: restores the most recent pre-apply snapshot.
+
+Optimizer details:
+
+- Slider = `Optimization Level` where:
+  - `0` = lowest end-net-worth candidate found
+  - `100` = highest end-net-worth candidate found
+- The optimizer builds 25 candidate points, then orders them by end net worth for the slider.
+- While sliding, account rows update live so you can inspect monthly amounts, ordering, and settings before applying.
+- `Cancel` restores the exact pre-optimize snapshot.
+- Ranking objective = highest time-weighted net worth (earlier gains are weighted higher).
+- Additional metrics include debt/asset end totals, two simple 1-10 scores, and debt-free month.
+- Search uses a two-phase approach:
+  - fast surrogate phase with aggregated growth pool
+  - full-model split-back and local refinement before final candidate ranking
+- Only enabled accounts are changed; disabled accounts remain in place and unchanged.
+- Debt accounts support `Min Payment` to enforce custom floor constraints during optimization.
+  - You can set this inline on debt rows or in the account menu.
+- Optimizer amount moves use `$50` steps to keep runtime practical.
+- During optimize, the UI shows a modal overlay with:
+  - a fixed 7.5-second countdown status bar
+  - exactly 3 randomly selected funny money phrases, changing every 2.5 seconds
+- Phrase source is editable JSON: `src/data/optimizer-phrases.json` (20 starter phrases included).
 
 ### 3) Configure Events
 
@@ -147,6 +186,9 @@ Non-snowball accounts keep their normal monthly amount behavior.
 - Inflation is fixed at 5% in engine calculations (input hidden).
 - Debt balances are stored as positive owed amounts and floored at `0`.
 - Warning spam is deduplicated; debt-zero warning appears only for the first relevant overpay event date.
+- `Debt Exposure Score` (1-10): simple relative score where 10 means less debt hanging around over time.
+- `Asset Growth Score` (1-10): simple relative score where 10 means stronger asset buildup over time.
+  - These scores are relative to the current optimizer candidate set, not universal grades.
 
 ## Code Map
 

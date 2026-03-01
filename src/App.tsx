@@ -3,11 +3,22 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, DragEvent } from 'react';
 import { createDefaultPlannerState } from './planner/defaults';
 import { clampPercent, formatCurrency, formatNumber, formatPercent, toNumber } from './planner/format';
+import { buildOptimizeCandidates } from './planner/optimizer';
 import { getAccountEndBalances, getAccountRows, runProjection } from './planner/projection';
 import { exportPlannerState, importPlannerState, loadPlannerState, savePlannerState } from './planner/storage';
-import type { Account, BucketMode, ConsumablesMode, PlannerState, ProjectionRow, ScheduledEvent } from './planner/types';
+import type {
+  Account,
+  BucketMode,
+  ConsumablesMode,
+  PlannerState,
+  ProjectionResult,
+  ProjectionRow,
+  ScheduledEvent,
+} from './planner/types';
+import type { OptimizeCandidate } from './planner/optimizer';
 import { uid } from './planner/uid';
 import { validatePlannerState } from './planner/validation';
+import optimizerPhrases from './data/optimizer-phrases.json';
 
 const saveDelayMs = 300;
 
@@ -38,6 +49,7 @@ const createAccount = (): Account => ({
   compoundingFrequency: 'monthly',
   monthlyContribution: 0,
   monthlyPayment: 0,
+  optimizerMinPaymentMonthly: undefined,
   snowballEnabled: false,
   enabled: true,
 });
@@ -148,10 +160,16 @@ const toPercentValue = (amount: number, income: number): number => {
     return 0;
   }
 
-  return clampPercent((amount / income) * 100);
+  return Math.round(clampPercent((amount / income) * 100) * 100) / 100;
 };
 
 const toAmountValue = (percent: number, income: number): number => income * (clampPercent(percent) / 100);
+const toAmountValueFloored = (percent: number, income: number): number => Math.floor(toAmountValue(percent, income));
+const modeValueToAmount = (value: number, mode: 'amount' | 'percent_income', income: number): number =>
+  mode === 'amount' ? value : toAmountValue(value, income);
+const amountToModeValue = (amount: number, mode: 'amount' | 'percent_income', income: number): number =>
+  mode === 'amount' ? amount : toPercentValue(amount, income);
+const floorDollarAmount = (value: number): number => Math.floor(value);
 
 const getMonthlyAmount = (account: Account): number =>
   account.type === 'debt' ? account.monthlyPayment : account.monthlyContribution;
@@ -181,6 +199,7 @@ const withAccountType = (account: Account, nextType: Account['type']): Account =
       type: nextType,
       monthlyPayment: currentAmount,
       monthlyContribution: 0,
+      optimizerMinPaymentMonthly: account.optimizerMinPaymentMonthly ?? Math.max(0, currentAmount),
     };
   }
 
@@ -189,6 +208,7 @@ const withAccountType = (account: Account, nextType: Account['type']): Account =
     type: nextType,
     monthlyContribution: currentAmount,
     monthlyPayment: 0,
+    optimizerMinPaymentMonthly: undefined,
   };
 };
 
@@ -269,10 +289,218 @@ const aggregateProjectionRows = (rows: ProjectionRow[], view: MetricsView): Proj
   return grouped;
 };
 
+interface ProjectionTotals {
+  totalDebt: number;
+  totalAssets: number;
+  netWorth: number;
+  scoreTimeWeightedNetWorth: number;
+  debtArea: number;
+  assetArea: number;
+  debtFreeMonth?: number;
+}
+
+interface OptimizePreviewState {
+  candidates: OptimizeCandidate[];
+  selectedIndex: number;
+  sliderValue: number;
+  baselineMetrics: ProjectionTotals;
+}
+
+const OPTIMIZER_SLIDER_MIN = 0;
+const OPTIMIZER_CANDIDATE_POINTS = 25;
+const OPTIMIZER_MODAL_DURATION_MS = import.meta.env.MODE === 'test' ? 30 : 7500;
+const OPTIMIZER_PHRASE_COUNT = 3;
+const OPTIMIZER_PHRASE_SEGMENT_MS = OPTIMIZER_MODAL_DURATION_MS / OPTIMIZER_PHRASE_COUNT;
+const OPTIMIZER_STATUS_LINES: string[] = optimizerPhrases;
+
+const clonePlannerState = (value: PlannerState): PlannerState => {
+  if (typeof structuredClone === 'function') {
+    return structuredClone(value);
+  }
+
+  return JSON.parse(JSON.stringify(value)) as PlannerState;
+};
+
+const getProjectionTotals = (result: ProjectionResult): ProjectionTotals => {
+  let totalDebt = 0;
+  let totalAssets = 0;
+  let scoreTimeWeightedNetWorth = 0;
+  let debtArea = 0;
+  let assetArea = 0;
+  let debtFreeMonth: number | undefined;
+
+  for (let monthIndex = 0; monthIndex < Math.max(1, result.horizonMonths); monthIndex += 1) {
+    const debtAtMonth = result.accounts
+      .filter((account) => account.type === 'debt')
+      .reduce((sum, account) => sum + (result.rowsByAccount[account.id]?.[monthIndex]?.endBalance ?? 0), 0);
+    const assetsAtMonth = result.accounts
+      .filter((account) => account.type !== 'debt')
+      .reduce((sum, account) => sum + (result.rowsByAccount[account.id]?.[monthIndex]?.endBalance ?? 0), 0);
+    const horizon = Math.max(1, result.horizonMonths);
+    const weight = 1 + ((horizon - 1 - monthIndex) / Math.max(1, horizon - 1));
+    const netWorthAtMonth = assetsAtMonth - debtAtMonth;
+
+    scoreTimeWeightedNetWorth += weight * netWorthAtMonth;
+    debtArea += debtAtMonth;
+    assetArea += assetsAtMonth;
+
+    if (debtFreeMonth === undefined && debtAtMonth <= 0) {
+      debtFreeMonth = monthIndex;
+    }
+  }
+
+  for (const account of result.accounts) {
+    const rows = result.rowsByAccount[account.id] ?? [];
+    const endBalance = rows[rows.length - 1]?.endBalance ?? 0;
+
+    if (account.type === 'debt') {
+      totalDebt += endBalance;
+      continue;
+    }
+
+    totalAssets += endBalance;
+  }
+
+  return {
+    totalDebt,
+    totalAssets,
+    netWorth: totalAssets - totalDebt,
+    scoreTimeWeightedNetWorth,
+    debtArea,
+    assetArea,
+    debtFreeMonth,
+  };
+};
+
+const formatDeltaCurrency = (value: number): string => {
+  const abs = formatCurrency(Math.abs(value));
+  return value >= 0 ? `+${abs}` : `-${abs}`;
+};
+
+const formatMetricNumber = (value: number): string =>
+  new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(value);
+
+const formatDeltaNumber = (value: number): string => {
+  const abs = formatMetricNumber(Math.abs(value));
+  return value >= 0 ? `+${abs}` : `-${abs}`;
+};
+const formatScore = (value: number): string =>
+  new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+
+const levelPercentFromIndex = (index: number, totalCandidates: number): number => {
+  if (totalCandidates <= 1) {
+    return 100;
+  }
+
+  return Math.round((Math.max(0, Math.min(totalCandidates - 1, index)) / (totalCandidates - 1)) * 100);
+};
+
+const toTenPointScore = (value: number, min: number, max: number, invert = false): number => {
+  if (!Number.isFinite(value) || !Number.isFinite(min) || !Number.isFinite(max)) {
+    return 1;
+  }
+
+  if (max <= min) {
+    return 10;
+  }
+
+  const ratio = (value - min) / (max - min);
+  const normalized = invert ? 1 - ratio : ratio;
+  const score = 1 + normalized * 9;
+  return Math.round(Math.max(1, Math.min(10, score)) * 10) / 10;
+};
+
+const sampleCandidatesByNetWorth = (candidates: OptimizeCandidate[], points: number): OptimizeCandidate[] => {
+  if (candidates.length <= points) {
+    return [...candidates].sort((a, b) => a.netWorthEnd - b.netWorthEnd);
+  }
+
+  const ordered = [...candidates].sort((a, b) => a.netWorthEnd - b.netWorthEnd);
+  const selectedIndexes = new Set<number>();
+
+  for (let point = 0; point < points; point += 1) {
+    const ratio = points <= 1 ? 0 : point / (points - 1);
+    selectedIndexes.add(Math.round(ratio * (ordered.length - 1)));
+  }
+
+  const sampled = [...selectedIndexes]
+    .sort((a, b) => a - b)
+    .map((index) => ordered[index])
+    .filter((candidate): candidate is OptimizeCandidate => candidate !== undefined);
+
+  if (sampled.length >= points) {
+    return sampled;
+  }
+
+  const missing = points - sampled.length;
+  const pool = ordered.filter((candidate) => !sampled.includes(candidate));
+  for (let i = 0; i < missing && i < pool.length; i += 1) {
+    sampled.push(pool[i]);
+  }
+
+  return sampled.sort((a, b) => a.netWorthEnd - b.netWorthEnd);
+};
+
+const pickRandomPhrases = (source: string[], count: number): string[] => {
+  const fallback = ['Optimizing your plan...', 'Crunching numbers...', 'Almost there...'];
+  const pool = source.length > 0 ? [...source] : fallback;
+  const picks: string[] = [];
+
+  while (picks.length < count) {
+    if (pool.length === 0) {
+      picks.push(fallback[picks.length % fallback.length]);
+      continue;
+    }
+
+    const index = Math.floor(Math.random() * pool.length);
+    const [next] = pool.splice(index, 1);
+    picks.push(next ?? fallback[picks.length % fallback.length]);
+  }
+
+  return picks;
+};
+
+const waitMs = (durationMs: number): Promise<void> =>
+  new Promise((resolve) => {
+    window.setTimeout(resolve, Math.max(0, durationMs));
+  });
+
+const buildOptimizeCandidatesAsync = async (plannerState: PlannerState): Promise<OptimizeCandidate[]> => {
+  if (import.meta.env.MODE === 'test' || typeof Worker === 'undefined') {
+    return buildOptimizeCandidates(plannerState);
+  }
+
+  return await new Promise<OptimizeCandidate[]>((resolve) => {
+    const worker = new Worker(new URL('./workers/optimizer.worker.ts', import.meta.url), { type: 'module' });
+    worker.onmessage = (event: MessageEvent<{ candidates?: OptimizeCandidate[]; error?: string }>) => {
+      worker.terminate();
+      if (event.data?.error) {
+        resolve([]);
+        return;
+      }
+      resolve(event.data?.candidates ?? []);
+    };
+    worker.onerror = () => {
+      worker.terminate();
+      resolve([]);
+    };
+    worker.postMessage({ state: plannerState });
+  });
+};
+
 function App() {
   const [state, setState] = useState<PlannerState>(() => loadPlannerState());
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [metricsView, setMetricsView] = useState<MetricsView>('monthly');
+  const [optimizePreview, setOptimizePreview] = useState<OptimizePreviewState | null>(null);
+  const [optimizeSourceSnapshot, setOptimizeSourceSnapshot] = useState<PlannerState | null>(null);
+  const [isOptimizing, setIsOptimizing] = useState<boolean>(false);
+  const [optimizerPhraseCycle, setOptimizerPhraseCycle] = useState<string[]>(() =>
+    pickRandomPhrases(OPTIMIZER_STATUS_LINES, OPTIMIZER_PHRASE_COUNT),
+  );
+  const [optimizerPhraseIndex, setOptimizerPhraseIndex] = useState<number>(0);
+  const [optimizerProgressStarted, setOptimizerProgressStarted] = useState<boolean>(false);
+  const [undoSnapshot, setUndoSnapshot] = useState<PlannerState | null>(null);
   const [importError, setImportError] = useState<string>('');
   const [draggedAccountId, setDraggedAccountId] = useState<string>('');
   const [dropTargetAccountId, setDropTargetAccountId] = useState<string>('');
@@ -290,10 +518,15 @@ function App() {
             ? account.compoundingFrequency
             : ('monthly' as const);
         const normalizedSnowball = typeof account.snowballEnabled === 'boolean' ? account.snowballEnabled : false;
+        const normalizedFloor =
+          account.optimizerMinPaymentMonthly === undefined
+            ? undefined
+            : Math.max(0, Number.isFinite(account.optimizerMinPaymentMonthly) ? account.optimizerMinPaymentMonthly : 0);
 
         if (
           normalizedCompounding === account.compoundingFrequency &&
-          normalizedSnowball === account.snowballEnabled
+          normalizedSnowball === account.snowballEnabled &&
+          normalizedFloor === account.optimizerMinPaymentMonthly
         ) {
           return account;
         }
@@ -302,6 +535,7 @@ function App() {
         return {
           ...account,
           compoundingFrequency: normalizedCompounding,
+          optimizerMinPaymentMonthly: normalizedFloor,
           snowballEnabled: normalizedSnowball,
         };
       });
@@ -335,6 +569,28 @@ function App() {
 
     return () => window.clearTimeout(timer);
   }, [state]);
+
+  useEffect(() => {
+    if (!isOptimizing) {
+      setOptimizerProgressStarted(false);
+      setOptimizerPhraseIndex(0);
+      return;
+    }
+
+    setOptimizerPhraseIndex(0);
+    const phraseIntervalId = window.setInterval(() => {
+      setOptimizerPhraseIndex((current) => Math.min(OPTIMIZER_PHRASE_COUNT - 1, current + 1));
+    }, OPTIMIZER_PHRASE_SEGMENT_MS);
+
+    const frame = window.requestAnimationFrame(() => {
+      setOptimizerProgressStarted(true);
+    });
+
+    return () => {
+      window.clearInterval(phraseIntervalId);
+      window.cancelAnimationFrame(frame);
+    };
+  }, [isOptimizing]);
 
   const rows = useMemo(() => getAccountRows(projection, selectedAccountId), [projection, selectedAccountId]);
   const tableRows = useMemo(() => aggregateProjectionRows(rows, metricsView), [rows, metricsView]);
@@ -374,6 +630,39 @@ function App() {
     const allWarnings = [...validatePlannerState(state), ...projection.warnings];
     return [...new Set(allWarnings)];
   }, [state, projection.warnings]);
+  const projectionTotals = useMemo(() => getProjectionTotals(projection), [projection]);
+  const selectedOptimizeCandidate = useMemo(() => {
+    if (!optimizePreview) {
+      return null;
+    }
+
+    return optimizePreview.candidates[optimizePreview.selectedIndex] ?? null;
+  }, [optimizePreview]);
+  const optimizeDebtAreaScore = useMemo(() => {
+    if (!optimizePreview || !selectedOptimizeCandidate) {
+      return 1;
+    }
+
+    const debtAreas = optimizePreview.candidates.map((candidate) => candidate.debtArea);
+    return toTenPointScore(
+      selectedOptimizeCandidate.debtArea,
+      Math.min(...debtAreas),
+      Math.max(...debtAreas),
+      true,
+    );
+  }, [optimizePreview, selectedOptimizeCandidate]);
+  const optimizeAssetAreaScore = useMemo(() => {
+    if (!optimizePreview || !selectedOptimizeCandidate) {
+      return 1;
+    }
+
+    const assetAreas = optimizePreview.candidates.map((candidate) => candidate.assetArea);
+    return toTenPointScore(
+      selectedOptimizeCandidate.assetArea,
+      Math.min(...assetAreas),
+      Math.max(...assetAreas),
+    );
+  }, [optimizePreview, selectedOptimizeCandidate]);
 
   const accountLookup = useMemo(
     () => new Map(state.accounts.map((account) => [account.id, account])),
@@ -407,7 +696,7 @@ function App() {
       const nextValue =
         nextMode === 'percent_income'
           ? toPercentValue(prev.consumablesValue, prev.incomeMonthly)
-          : toAmountValue(prev.consumablesValue, prev.incomeMonthly);
+          : toAmountValueFloored(prev.consumablesValue, prev.incomeMonthly);
 
       return {
         ...prev,
@@ -426,12 +715,159 @@ function App() {
       const nextValue =
         nextMode === 'percent_income'
           ? toPercentValue(prev.bucketValue, prev.incomeMonthly)
-          : toAmountValue(prev.bucketValue, prev.incomeMonthly);
+          : toAmountValueFloored(prev.bucketValue, prev.incomeMonthly);
 
       return {
         ...prev,
         bucketMode: nextMode,
         bucketValue: nextValue,
+      };
+    });
+  };
+
+  const autoCalcConsumables = (): void => {
+    updateState((prev) => {
+      const income = prev.incomeMonthly;
+      const tithing = income * (prev.tithingPct / 100);
+      const bills = prev.billsMonthly;
+      const bucketAmount = modeValueToAmount(prev.bucketValue, prev.bucketMode, income);
+      const leftover = floorDollarAmount(income - tithing - bills - bucketAmount);
+
+      return {
+        ...prev,
+        consumablesValue: amountToModeValue(leftover, prev.consumablesMode, income),
+      };
+    });
+  };
+
+  const autoCalcBucket = (): void => {
+    updateState((prev) => {
+      const income = prev.incomeMonthly;
+      const tithing = income * (prev.tithingPct / 100);
+      const bills = prev.billsMonthly;
+      const consumablesAmount = modeValueToAmount(prev.consumablesValue, prev.consumablesMode, income);
+      const leftover = floorDollarAmount(income - tithing - bills - consumablesAmount);
+
+      return {
+        ...prev,
+        bucketValue: amountToModeValue(leftover, prev.bucketMode, income),
+      };
+    });
+  };
+
+  const applyCandidateAccounts = (candidate: OptimizeCandidate): void => {
+    setState((prev) => ({
+      ...prev,
+      accounts: candidate.accounts.map((account) => ({ ...account })),
+    }));
+  };
+
+  const openOptimizerPreview = async (): Promise<void> => {
+    if (isOptimizing) {
+      return;
+    }
+
+    const startedAt = Date.now();
+    const sourceSnapshot = clonePlannerState(state);
+    const baselineMetrics = projectionTotals;
+    setOptimizeSourceSnapshot(sourceSnapshot);
+    setOptimizerPhraseCycle(pickRandomPhrases(OPTIMIZER_STATUS_LINES, OPTIMIZER_PHRASE_COUNT));
+    setOptimizerPhraseIndex(0);
+    setOptimizerProgressStarted(false);
+    setIsOptimizing(true);
+
+    await waitMs(import.meta.env.MODE === 'test' ? 0 : 20);
+
+    try {
+      const allCandidates = await buildOptimizeCandidatesAsync(sourceSnapshot);
+      if (allCandidates.length === 0) {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < OPTIMIZER_MODAL_DURATION_MS) {
+          await waitMs(OPTIMIZER_MODAL_DURATION_MS - elapsed);
+        }
+        setOptimizePreview(null);
+        setOptimizeSourceSnapshot(null);
+        return;
+      }
+
+      const candidates = sampleCandidatesByNetWorth(allCandidates, OPTIMIZER_CANDIDATE_POINTS);
+      const selectedIndex = Math.max(0, candidates.length - 1);
+      const selectedCandidate = candidates[selectedIndex];
+      if (!selectedCandidate) {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < OPTIMIZER_MODAL_DURATION_MS) {
+          await waitMs(OPTIMIZER_MODAL_DURATION_MS - elapsed);
+        }
+        setOptimizePreview(null);
+        setOptimizeSourceSnapshot(null);
+        return;
+      }
+
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < OPTIMIZER_MODAL_DURATION_MS) {
+        await waitMs(OPTIMIZER_MODAL_DURATION_MS - elapsed);
+      }
+
+      setOptimizePreview({
+        candidates,
+        selectedIndex,
+        sliderValue: selectedIndex,
+        baselineMetrics,
+      });
+      applyCandidateAccounts(selectedCandidate);
+    } finally {
+      setIsOptimizing(false);
+    }
+  };
+
+  const applyOptimizerPreview = (): void => {
+    if (!optimizePreview || !optimizeSourceSnapshot) {
+      return;
+    }
+
+    setUndoSnapshot(clonePlannerState(optimizeSourceSnapshot));
+    setOptimizeSourceSnapshot(null);
+    setOptimizePreview(null);
+  };
+
+  const undoOptimizer = (): void => {
+    if (!undoSnapshot) {
+      return;
+    }
+
+    setState(clonePlannerState(undoSnapshot));
+    setUndoSnapshot(null);
+    setOptimizeSourceSnapshot(null);
+    setOptimizePreview(null);
+  };
+
+  const closeOptimizerPreview = (): void => {
+    if (optimizeSourceSnapshot) {
+      setState(clonePlannerState(optimizeSourceSnapshot));
+    }
+    setOptimizeSourceSnapshot(null);
+    setOptimizePreview(null);
+  };
+
+  const setOptimizePriority = (sliderValueRaw: number): void => {
+    setOptimizePreview((prev) => {
+      if (!prev) {
+        return prev;
+      }
+
+      const sliderMax = Math.max(OPTIMIZER_SLIDER_MIN, prev.candidates.length - 1);
+      const selectedIndex = Math.max(OPTIMIZER_SLIDER_MIN, Math.min(sliderMax, Math.round(sliderValueRaw)));
+      const candidate = prev.candidates[selectedIndex];
+      if (!candidate) {
+        return prev;
+      }
+
+      applyCandidateAccounts(candidate);
+
+      return {
+        ...prev,
+        sliderValue: selectedIndex,
+        selectedIndex,
       };
     });
   };
@@ -484,7 +920,7 @@ function App() {
 
     const rect = anchor.getBoundingClientRect();
     const menuWidth = 224;
-    const menuHeight = 250;
+    const menuHeight = 420;
     const margin = 8;
 
     const preferredLeft = rect.right - menuWidth;
@@ -604,6 +1040,23 @@ function App() {
   const projectionHorizonMonths = Math.max(1, state.projectionYears * 12);
   const selectedAccountName = accountLookup.get(selectedAccountId)?.name ?? 'Selected Account';
   const periodLabel = metricsView === 'monthly' ? 'Month' : metricsView === 'quarterly' ? 'Quarter' : 'Year';
+  const optimizeNetWorthDelta =
+    selectedOptimizeCandidate && optimizePreview
+      ? selectedOptimizeCandidate.netWorthEnd - optimizePreview.baselineMetrics.netWorth
+      : 0;
+  const optimizeDebtDelta =
+    selectedOptimizeCandidate && optimizePreview
+      ? selectedOptimizeCandidate.totalDebtEnd - optimizePreview.baselineMetrics.totalDebt
+      : 0;
+  const optimizeAssetsDelta =
+    selectedOptimizeCandidate && optimizePreview
+      ? selectedOptimizeCandidate.totalAssetsEnd - optimizePreview.baselineMetrics.totalAssets
+      : 0;
+  const optimizeScoreDelta =
+    selectedOptimizeCandidate && optimizePreview
+      ? selectedOptimizeCandidate.scoreTimeWeightedNetWorth - optimizePreview.baselineMetrics.scoreTimeWeightedNetWorth
+      : 0;
+  const optimizerActivePhrase = optimizerPhraseCycle[optimizerPhraseIndex] ?? 'Optimizing your plan...';
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -684,6 +1137,7 @@ function App() {
                     }))
                   }
                   onModeChange={switchConsumablesMode}
+                  onAutoCalc={autoCalcConsumables}
                 />
                 <ValueModeField
                   label="Growth Bucket"
@@ -696,26 +1150,166 @@ function App() {
                     }))
                   }
                   onModeChange={switchBucketMode}
+                  onAutoCalc={autoCalcBucket}
                 />
               </div>
             </div>
 
             <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <h2 className="text-lg font-medium">Accounts</h2>
-                <button
-                  className="rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800"
-                  type="button"
-                  onClick={() => updateState((prev) => ({ ...prev, accounts: [...prev.accounts, createAccount()] }))}
-                >
-                  Add Account
-                </button>
+              <div className="mb-3 grid items-center gap-2 md:grid-cols-[1fr_auto_1fr]">
+                <h2 className="text-lg font-medium md:justify-self-start">Accounts</h2>
+                <div className="flex items-center justify-center gap-4 md:justify-self-center">
+                  <button
+                    className="rounded-lg border border-cyan-700 px-3 py-1.5 text-sm text-cyan-200 hover:bg-cyan-950/30 disabled:cursor-not-allowed disabled:opacity-40"
+                    type="button"
+                    onClick={openOptimizerPreview}
+                    disabled={isOptimizing}
+                  >
+                    {isOptimizing ? '⚡ Optimizing...' : '⚡ Optimize'}
+                  </button>
+                  <button
+                    className="rounded-lg border border-amber-700 px-3 py-1.5 text-sm text-amber-200 hover:bg-amber-950/30 disabled:cursor-not-allowed disabled:opacity-40"
+                    type="button"
+                    onClick={undoOptimizer}
+                    disabled={!undoSnapshot}
+                  >
+                    ⚡ Undo Last Optimize
+                  </button>
+                </div>
+                <div className="md:justify-self-end">
+                  <button
+                    className="rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800"
+                    type="button"
+                    onClick={() => updateState((prev) => ({ ...prev, accounts: [...prev.accounts, createAccount()] }))}
+                  >
+                    Add Account
+                  </button>
+                </div>
               </div>
+
+              {optimizePreview && selectedOptimizeCandidate ? (
+                <div className="mb-3 rounded-xl border border-cyan-800 bg-cyan-950/20 p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-medium text-cyan-100">Optimizer Preview</div>
+                      <div className="text-xs text-cyan-300">
+                        Slider is ordered by end net worth: 0 = lowest candidate, 100 = highest candidate.
+                      </div>
+                    </div>
+                    <div className="text-xs text-cyan-200" data-testid="optimizer-selected-priority">
+                      Optimization Level:{' '}
+                      <span className="font-semibold">
+                        {levelPercentFromIndex(optimizePreview.selectedIndex, optimizePreview.candidates.length)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-3">
+                    <input
+                      aria-label="Optimization Level Slider"
+                      className="w-full accent-cyan-500"
+                      type="range"
+                      min={OPTIMIZER_SLIDER_MIN}
+                      max={Math.max(OPTIMIZER_SLIDER_MIN, optimizePreview.candidates.length - 1)}
+                      step={1}
+                      value={optimizePreview.sliderValue}
+                      onChange={(event) => setOptimizePriority(toNumber(event.target.value))}
+                    />
+                    <div className="mt-1 flex items-center justify-between text-[11px] text-cyan-300">
+                      <span>0: Lowest Net Worth</span>
+                      <span>
+                        Candidate {optimizePreview.selectedIndex + 1} / {optimizePreview.candidates.length}
+                      </span>
+                      <span>100: Highest Net Worth</span>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+                    <div className="rounded-lg border border-cyan-900/70 bg-slate-950/40 p-2">
+                      <div className="text-[11px] uppercase tracking-wide text-cyan-300">Time-Weighted Score</div>
+                      <div className="text-sm font-semibold">
+                        {formatMetricNumber(selectedOptimizeCandidate.scoreTimeWeightedNetWorth)}
+                      </div>
+                      <div className={`text-xs ${optimizeScoreDelta >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                        {formatDeltaNumber(optimizeScoreDelta)} vs current
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-cyan-900/70 bg-slate-950/40 p-2">
+                      <div className="text-[11px] uppercase tracking-wide text-cyan-300">Net Worth</div>
+                      <div className="text-sm font-semibold" data-testid="optimizer-net-worth-value">
+                        {formatCurrency(selectedOptimizeCandidate.netWorthEnd)}
+                      </div>
+                      <div className={`text-xs ${optimizeNetWorthDelta >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                        {formatDeltaCurrency(optimizeNetWorthDelta)} vs current
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-cyan-900/70 bg-slate-950/40 p-2">
+                      <div className="text-[11px] uppercase tracking-wide text-cyan-300">Total Debt</div>
+                      <div className="text-sm font-semibold" data-testid="optimizer-total-debt-value">
+                        {formatCurrency(selectedOptimizeCandidate.totalDebtEnd)}
+                      </div>
+                      <div className={`text-xs ${optimizeDebtDelta <= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                        {formatDeltaCurrency(optimizeDebtDelta)} vs current
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-cyan-900/70 bg-slate-950/40 p-2">
+                      <div className="text-[11px] uppercase tracking-wide text-cyan-300">Total Assets</div>
+                      <div className="text-sm font-semibold" data-testid="optimizer-total-assets-value">
+                        {formatCurrency(selectedOptimizeCandidate.totalAssetsEnd)}
+                      </div>
+                      <div className={`text-xs ${optimizeAssetsDelta >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                        {formatDeltaCurrency(optimizeAssetsDelta)} vs current
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-cyan-900/70 bg-slate-950/40 p-2">
+                      <div className="text-[11px] uppercase tracking-wide text-cyan-300">Debt Exposure Score</div>
+                      <div className="text-sm font-semibold">{formatScore(optimizeDebtAreaScore)} / 10</div>
+                      <div className="text-xs text-cyan-200">
+                        10 means lower debt burden across the whole timeline.
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-cyan-900/70 bg-slate-950/40 p-2">
+                      <div className="text-[11px] uppercase tracking-wide text-cyan-300">Asset Growth Score</div>
+                      <div className="text-sm font-semibold">{formatScore(optimizeAssetAreaScore)} / 10</div>
+                      <div className="text-xs text-cyan-200">
+                        10 means stronger asset build-up across the whole timeline.
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-cyan-900/70 bg-slate-950/40 p-2">
+                      <div className="text-[11px] uppercase tracking-wide text-cyan-300">Debt-Free Month</div>
+                      <div className="text-sm font-semibold">
+                        {selectedOptimizeCandidate.debtFreeMonth === undefined
+                          ? 'Not Reached'
+                          : formatNumber(selectedOptimizeCandidate.debtFreeMonth + 1)}
+                      </div>
+                      <div className="text-xs text-cyan-200">Month count from projection start</div>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      className="rounded-lg border border-cyan-700 px-3 py-1.5 text-sm text-cyan-200 hover:bg-cyan-950/30"
+                      onClick={applyOptimizerPreview}
+                    >
+                      Apply
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800"
+                      onClick={closeOptimizerPreview}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : null}
 
               <div className="space-y-2 overflow-x-auto">
                 {state.accounts.map((account) => {
                   const amount = getMonthlyAmount(account);
                   const isDropTarget = dropTargetAccountId === account.id && draggedAccountId !== account.id;
+                  const minAmountLabel = account.type === 'debt' ? 'Min Payment' : 'Min Contribution';
 
                   return (
                     <div
@@ -728,7 +1322,7 @@ function App() {
                         isDropTarget ? 'border-cyan-400' : 'border-slate-800'
                       }`}
                     >
-                      <div className="grid min-w-[980px] grid-cols-[auto_minmax(180px,1fr)_150px_120px_150px_auto] items-end gap-2">
+                      <div className="grid min-w-[1120px] grid-cols-[auto_minmax(180px,1fr)_150px_120px_150px_150px_auto] items-end gap-2">
                         <button
                           aria-label={`Drag ${account.name}`}
                           type="button"
@@ -787,6 +1381,24 @@ function App() {
                             }
                           />
                         </label>
+                        <label className="text-xs uppercase tracking-wide text-slate-400">
+                          {minAmountLabel}
+                          <input
+                            aria-label={`${minAmountLabel} Inline ${account.id}`}
+                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            disabled={account.type !== 'debt'}
+                            value={account.type === 'debt' ? (account.optimizerMinPaymentMonthly ?? account.monthlyPayment) : ''}
+                            onChange={(event) =>
+                              updateAccount(account.id, (prev) => ({
+                                ...prev,
+                                optimizerMinPaymentMonthly: Math.max(0, toNumber(event.target.value)),
+                              }))
+                            }
+                          />
+                        </label>
 
                         <div className="relative mb-0.5">
                           <button
@@ -808,7 +1420,7 @@ function App() {
                             <div
                               ref={menuRef}
                               style={{ left: menuPosition.left, top: menuPosition.top }}
-                              className="fixed z-50 w-56 rounded-lg border border-slate-700 bg-slate-900 p-3 shadow-xl"
+                              className="fixed z-50 max-h-[calc(100vh-16px)] w-56 overflow-y-auto rounded-lg border border-slate-700 bg-slate-900 p-3 shadow-xl"
                             >
                             <label className="block text-xs uppercase tracking-wide text-slate-400">
                               Type
@@ -867,6 +1479,26 @@ function App() {
                               />
                               Snowball
                             </label>
+
+                            {account.type === 'debt' ? (
+                              <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
+                                Min Payment
+                                <input
+                                  aria-label={`Min Payment ${account.id}`}
+                                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                  type="number"
+                                  min={0}
+                                  step="0.01"
+                                  value={account.optimizerMinPaymentMonthly ?? account.monthlyPayment}
+                                  onChange={(event) =>
+                                    updateAccount(account.id, (prev) => ({
+                                      ...prev,
+                                      optimizerMinPaymentMonthly: Math.max(0, toNumber(event.target.value)),
+                                    }))
+                                  }
+                                />
+                              </label>
+                            ) : null}
 
                             <div className="mt-3 grid grid-cols-2 gap-2">
                               <button
@@ -1302,6 +1934,27 @@ function App() {
           </aside>
         </section>
 
+        {isOptimizing ? (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm">
+            <div className="w-full max-w-md rounded-2xl border border-cyan-800 bg-slate-900 p-6 text-center shadow-2xl">
+              <div className="text-sm uppercase tracking-wide text-cyan-300">Optimizer Working</div>
+              <div className="mt-3 text-xl font-semibold text-cyan-100">
+                {optimizerActivePhrase}
+              </div>
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className="h-full origin-left bg-cyan-500"
+                  style={{
+                    transform: optimizerProgressStarted ? 'scaleX(0)' : 'scaleX(1)',
+                    transition: `transform ${OPTIMIZER_MODAL_DURATION_MS}ms linear`,
+                  }}
+                />
+              </div>
+              <div className="mt-4 text-sm text-slate-300">Exploring account order, monthly amounts, and snowball settings...</div>
+            </div>
+          </div>
+        ) : null}
+
       </div>
     </div>
   );
@@ -1313,9 +1966,10 @@ interface ValueModeFieldProps {
   mode: ConsumablesMode | BucketMode;
   onValueChange: (value: number) => void;
   onModeChange: (mode: 'amount' | 'percent_income') => void;
+  onAutoCalc: () => void;
 }
 
-function ValueModeField({ label, value, mode, onValueChange, onModeChange }: ValueModeFieldProps) {
+function ValueModeField({ label, value, mode, onValueChange, onModeChange, onAutoCalc }: ValueModeFieldProps) {
   const isPercent = mode === 'percent_income';
 
   return (
@@ -1331,22 +1985,32 @@ function ValueModeField({ label, value, mode, onValueChange, onModeChange }: Val
             value={value}
             onChange={(event) => onValueChange(toNumber(event.target.value))}
           />
-          <div className="inline-flex overflow-hidden rounded-lg border border-slate-700">
+          <div className="flex items-center gap-2">
+            <div className="inline-flex overflow-hidden rounded-lg border border-slate-700">
+              <button
+                type="button"
+                aria-label={`${label} Dollars`}
+                className={`px-3 py-2 text-sm ${!isPercent ? 'bg-cyan-800 text-cyan-50' : 'bg-slate-900 hover:bg-slate-800'}`}
+                onClick={() => onModeChange('amount')}
+              >
+                $
+              </button>
+              <button
+                type="button"
+                aria-label={`${label} Percent`}
+                className={`px-3 py-2 text-sm ${isPercent ? 'bg-cyan-800 text-cyan-50' : 'bg-slate-900 hover:bg-slate-800'}`}
+                onClick={() => onModeChange('percent_income')}
+              >
+                %
+              </button>
+            </div>
             <button
               type="button"
-              aria-label={`${label} Dollars`}
-              className={`px-3 py-2 text-sm ${!isPercent ? 'bg-cyan-800 text-cyan-50' : 'bg-slate-900 hover:bg-slate-800'}`}
-              onClick={() => onModeChange('amount')}
+              aria-label={`${label} Auto-Calc`}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm hover:bg-slate-800"
+              onClick={onAutoCalc}
             >
-              $
-            </button>
-            <button
-              type="button"
-              aria-label={`${label} Percent`}
-              className={`px-3 py-2 text-sm ${isPercent ? 'bg-cyan-800 text-cyan-50' : 'bg-slate-900 hover:bg-slate-800'}`}
-              onClick={() => onModeChange('percent_income')}
-            >
-              %
+              Auto-Calc
             </button>
           </div>
         </div>

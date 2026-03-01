@@ -1,4 +1,4 @@
-import { createDefaultPlannerState } from './defaults';
+import { createDefaultPlannerState, DEFAULT_OPTIMIZER_SETTINGS } from './defaults';
 import type { PlannerState } from './types';
 
 const STORAGE_KEY = 'wealth-trajectory-planner:v1';
@@ -42,6 +42,17 @@ const normalizeBucketMode = (value: unknown): PlannerState['bucketMode'] => {
 
 const normalizePlannerState = (state: PlannerState): PlannerState => {
   const defaults = createDefaultPlannerState();
+  const optimizerSettingsRaw = (state as unknown as { optimizerSettings?: Record<string, unknown> }).optimizerSettings;
+  const normalizedOptimizerSettings = {
+    amountStep: Math.max(50, Math.round(finiteOr(optimizerSettingsRaw?.amountStep, DEFAULT_OPTIMIZER_SETTINGS.amountStep))),
+    runtimeBudgetMs: Math.max(
+      500,
+      Math.round(finiteOr(optimizerSettingsRaw?.runtimeBudgetMs, DEFAULT_OPTIMIZER_SETTINGS.runtimeBudgetMs)),
+    ),
+    objectiveMode: 'time_weighted_net_worth' as const,
+    residualPolicy: 'disallow_negative' as const,
+    bucketTargetMode: 'fixed' as const,
+  };
 
   return {
     projectionYears: Math.max(1, Math.round(finiteOr(state.projectionYears, defaults.projectionYears))),
@@ -54,6 +65,7 @@ const normalizePlannerState = (state: PlannerState): PlannerState => {
     tithingPct: finiteOr(state.tithingPct, defaults.tithingPct),
     bucketMode: normalizeBucketMode((state as unknown as { bucketMode?: unknown }).bucketMode),
     bucketValue: finiteOr(state.bucketValue, defaults.bucketValue),
+    optimizerSettings: normalizedOptimizerSettings,
     accounts: state.accounts.map((account) => ({
       ...account,
       name: typeof account.name === 'string' ? account.name : 'Account',
@@ -62,6 +74,10 @@ const normalizePlannerState = (state: PlannerState): PlannerState => {
       compoundingFrequency: account.compoundingFrequency === 'daily' ? 'daily' : 'monthly',
       monthlyContribution: finiteOr(account.monthlyContribution, 0),
       monthlyPayment: finiteOr(account.monthlyPayment, 0),
+      optimizerMinPaymentMonthly:
+        account.optimizerMinPaymentMonthly === undefined
+          ? undefined
+          : Math.max(0, finiteOr(account.optimizerMinPaymentMonthly, 0)),
       snowballEnabled: Boolean(account.snowballEnabled),
       enabled: Boolean(account.enabled),
     })),

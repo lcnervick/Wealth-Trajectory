@@ -26,6 +26,13 @@ const baseState = (): PlannerState => ({
   tithingPct: 0,
   bucketMode: 'amount',
   bucketValue: 0,
+  optimizerSettings: {
+    amountStep: 25,
+    runtimeBudgetMs: 400,
+    objectiveMode: 'time_weighted_net_worth',
+    residualPolicy: 'disallow_negative',
+    bucketTargetMode: 'fixed',
+  },
   accounts: [],
   events: [],
 });
@@ -95,6 +102,105 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: 'Growth Bucket Dollars' }));
     expect(screen.getByLabelText('Growth Bucket')).toHaveValue(500);
+  });
+
+  it('auto-calculates consumables and growth bucket values from monthly income, tithing, and bills', async () => {
+    const state = baseState();
+    state.incomeMonthly = 10000;
+    state.tithingPct = 10;
+    state.billsMonthly = 2000;
+    state.consumablesMode = 'amount';
+    state.consumablesValue = 2000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 500;
+    state.accounts = [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        type: 'asset',
+        startingBalance: 0,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: 'Consumables Auto-Calc' }));
+    expect(screen.getByLabelText('Consumables')).toHaveValue(6500);
+
+    fireEvent.change(screen.getByLabelText('Consumables'), { target: { value: '3000' } });
+    await user.click(screen.getByRole('button', { name: 'Growth Bucket Auto-Calc' }));
+    expect(screen.getByLabelText('Growth Bucket')).toHaveValue(4000);
+  });
+
+  it('floors auto-calc result to whole dollars', async () => {
+    const state = baseState();
+    state.incomeMonthly = 10000.75;
+    state.tithingPct = 10;
+    state.billsMonthly = 2000.1;
+    state.consumablesMode = 'amount';
+    state.consumablesValue = 0;
+    state.bucketMode = 'amount';
+    state.bucketValue = 500.8;
+    state.accounts = [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        type: 'asset',
+        startingBalance: 0,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: 'Consumables Auto-Calc' }));
+    expect(screen.getByLabelText('Consumables')).toHaveValue(6499);
+  });
+
+  it('rounds mode-switch conversions to hundredth percent and floored dollars', async () => {
+    const state = baseState();
+    state.incomeMonthly = 9999;
+    state.consumablesMode = 'amount';
+    state.consumablesValue = 1234;
+    state.accounts = [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        type: 'asset',
+        startingBalance: 0,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: 'Consumables Percent' }));
+    expect(screen.getByLabelText('Consumables')).toHaveValue(12.34);
+
+    await user.click(screen.getByRole('button', { name: 'Consumables Dollars' }));
+    expect(screen.getByLabelText('Consumables')).toHaveValue(1233);
   });
 
   it('uses a unified monthly amount field and supports kebab actions', async () => {
@@ -236,6 +342,301 @@ describe('App', () => {
 
     await user.selectOptions(screen.getByLabelText('Account Metrics View'), 'annual');
     expect(screen.getByRole('columnheader', { name: 'Year' })).toBeInTheDocument();
+  });
+
+  it('opens optimizer preview and defaults slider to best candidate', async () => {
+    const state = baseState();
+    state.projectionYears = 2;
+    state.incomeMonthly = 12000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 2500;
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 40000,
+        annualRatePct: 9,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 150,
+        snowballEnabled: false,
+        enabled: true,
+      },
+      {
+        id: 'asset-a',
+        name: 'Asset A',
+        type: 'asset',
+        startingBalance: 1000,
+        annualRatePct: 6,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 75,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+      {
+        id: 'bucket-a',
+        name: 'Bucket A',
+        type: 'bucket',
+        startingBalance: 200,
+        annualRatePct: 3,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 40,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /^⚡ Optimize/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Optimizer Preview')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Slider is ordered by end net worth/i)).toBeInTheDocument();
+    const slider = screen.getByLabelText('Optimization Level Slider') as HTMLInputElement;
+    expect(slider).toHaveValue(slider.max);
+  });
+
+  it('updates optimizer preview metrics when slider priority changes', async () => {
+    const state = baseState();
+    state.projectionYears = 2;
+    state.incomeMonthly = 12000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 3000;
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 60000,
+        annualRatePct: 10,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 150,
+        snowballEnabled: false,
+        enabled: true,
+      },
+      {
+        id: 'asset-a',
+        name: 'Asset A',
+        type: 'asset',
+        startingBalance: 20000,
+        annualRatePct: 7,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 75,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+      {
+        id: 'bucket-a',
+        name: 'Bucket A',
+        type: 'bucket',
+        startingBalance: 1000,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 40,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /^⚡ Optimize/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Optimizer Preview')).toBeInTheDocument();
+    });
+    const initialPriorityText = screen.getByTestId('optimizer-selected-priority').textContent ?? '';
+    const initialPriorityMatch = initialPriorityText.match(/Optimization Level:\s*(\d+)/);
+    const initialPriority = initialPriorityMatch ? Number(initialPriorityMatch[1]) : 0;
+    const slider = screen.getByLabelText('Optimization Level Slider') as HTMLInputElement;
+    const sliderMax = Number(slider.max);
+    const targetStep = initialPriority === 100 ? 0 : sliderMax;
+
+    fireEvent.change(slider, { target: { value: String(targetStep) } });
+
+    const expectedLevel = targetStep === 0 ? 0 : 100;
+    expect(screen.getByTestId('optimizer-selected-priority')).toHaveTextContent(`Optimization Level: ${expectedLevel}`);
+    expect(screen.getByTestId('optimizer-net-worth-value')).toHaveTextContent(/\$-?[\d,]+(?:\.\d{2})?/);
+    expect(screen.getByTestId('optimizer-total-debt-value')).toHaveTextContent(/\$-?[\d,]+(?:\.\d{2})?/);
+    expect(screen.getByTestId('optimizer-total-assets-value')).toHaveTextContent(/\$-?[\d,]+(?:\.\d{2})?/);
+  });
+
+  it('applies optimizer candidate and undo restores pre-apply snapshot', async () => {
+    const state = baseState();
+    state.projectionYears = 2;
+    state.incomeMonthly = 11000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 2500;
+    state.accounts = [
+      {
+        id: 'disabled-asset',
+        name: 'Disabled Asset',
+        type: 'asset',
+        startingBalance: 500,
+        annualRatePct: 4,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 33,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: false,
+      },
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 25000,
+        annualRatePct: 8,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 111,
+        optimizerMinPaymentMonthly: 500,
+        snowballEnabled: false,
+        enabled: true,
+      },
+      {
+        id: 'asset-a',
+        name: 'Asset A',
+        type: 'asset',
+        startingBalance: 1000,
+        annualRatePct: 6,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 222,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    const initialOrder = Array.from(document.querySelectorAll('[data-testid^="account-row-"]')).map((node) =>
+      node.getAttribute('data-testid'),
+    );
+
+    await user.click(screen.getByRole('button', { name: /^⚡ Optimize/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Optimizer Preview')).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+
+    expect(screen.getByRole('button', { name: /^⚡ Undo Last Optimize$/ })).toBeEnabled();
+    expect(Number((screen.getByLabelText('Monthly Amount debt-a') as HTMLInputElement).value)).toBeGreaterThanOrEqual(500);
+    expect(screen.getByLabelText('Monthly Amount debt-a')).not.toHaveValue(111);
+    expect(screen.getByLabelText('Monthly Amount disabled-asset')).toHaveValue(33);
+
+    await user.click(screen.getByRole('button', { name: /^⚡ Undo Last Optimize$/ }));
+
+    expect(screen.getByRole('button', { name: /^⚡ Undo Last Optimize$/ })).toBeDisabled();
+    expect(screen.getByLabelText('Monthly Amount debt-a')).toHaveValue(111);
+    expect(screen.getByLabelText('Monthly Amount asset-a')).toHaveValue(222);
+
+    const restoredOrder = Array.from(document.querySelectorAll('[data-testid^="account-row-"]')).map((node) =>
+      node.getAttribute('data-testid'),
+    );
+    expect(restoredOrder).toEqual(initialOrder);
+  });
+
+  it('keeps undo through manual edits and replaces snapshot on next optimize apply', async () => {
+    const state = baseState();
+    state.projectionYears = 2;
+    state.incomeMonthly = 11000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 2500;
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 25000,
+        annualRatePct: 8,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 111,
+        optimizerMinPaymentMonthly: 500,
+        snowballEnabled: false,
+        enabled: true,
+      },
+      {
+        id: 'asset-a',
+        name: 'Asset A',
+        type: 'asset',
+        startingBalance: 1000,
+        annualRatePct: 6,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 222,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /^⚡ Optimize/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Optimizer Preview')).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(screen.getByRole('button', { name: /^⚡ Undo Last Optimize$/ })).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText('Monthly Amount debt-a'), { target: { value: '777' } });
+    expect(screen.getByLabelText('Monthly Amount debt-a')).toHaveValue(777);
+    expect(screen.getByRole('button', { name: /^⚡ Undo Last Optimize$/ })).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: /^⚡ Optimize/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Optimizer Preview')).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(screen.getByLabelText('Monthly Amount debt-a')).not.toHaveValue(777);
+
+    await user.click(screen.getByRole('button', { name: /^⚡ Undo Last Optimize$/ }));
+    expect(screen.getByLabelText('Monthly Amount debt-a')).toHaveValue(777);
+  });
+
+  it('supports debt-specific optimizer minimum payment input', async () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 12000,
+        annualRatePct: 8,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 200,
+        optimizerMinPaymentMonthly: 450,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Account Actions debt-a' }));
+    const floorInput = screen.getByLabelText('Min Payment debt-a');
+    expect(floorInput).toHaveValue(450);
+
+    await user.clear(floorInput);
+    await user.type(floorInput, '625');
+    expect(floorInput).toHaveValue(625);
   });
 
   it('uses duration-based event inputs instead of raw month-index end fields', async () => {

@@ -4,6 +4,17 @@ export type AccountType = 'debt' | 'asset' | 'bucket';
 export type CompoundingFrequency = 'monthly' | 'daily';
 export type EventKind = 'credit' | 'debit';
 export type EventFrequency = 'monthly' | 'yearly' | 'one_time';
+export type OptimizerObjectiveMode = 'time_weighted_net_worth';
+export type OptimizerResidualPolicy = 'disallow_negative';
+export type OptimizerBucketTargetMode = 'fixed';
+
+export interface OptimizerSettings {
+  amountStep: number;
+  runtimeBudgetMs: number;
+  objectiveMode: OptimizerObjectiveMode;
+  residualPolicy: OptimizerResidualPolicy;
+  bucketTargetMode: OptimizerBucketTargetMode;
+}
 
 export interface Account {
   id: string;
@@ -14,6 +25,7 @@ export interface Account {
   compoundingFrequency: CompoundingFrequency;
   monthlyContribution: number;
   monthlyPayment: number;
+  optimizerMinPaymentMonthly?: number;
   snowballEnabled: boolean;
   enabled: boolean;
 }
@@ -42,6 +54,7 @@ export interface PlannerState {
   tithingPct: number;
   bucketMode: BucketMode;
   bucketValue: number;
+  optimizerSettings?: OptimizerSettings;
   accounts: Account[];
   events: ScheduledEvent[];
 }
