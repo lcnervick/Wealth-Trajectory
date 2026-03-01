@@ -265,4 +265,57 @@ describe('optimizer hybrid engine', () => {
     expect(pickNearestCandidateByPriority(candidates, 5)?.seedPriority).toBe(10);
     expect(pickNearestCandidateByPriority(candidates, 90)?.seedPriority).toBe(80);
   });
+
+  it('preserves user snowball settings across optimized candidates', () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 15000,
+        annualRatePct: 8,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 300,
+        optimizerMinPaymentMonthly: 300,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'asset-high',
+        name: 'Asset High',
+        type: 'asset',
+        startingBalance: 0,
+        annualRatePct: 10,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 400,
+        monthlyPayment: 0,
+        optimizerMinPaymentMonthly: undefined,
+        snowballEnabled: false,
+        enabled: true,
+      },
+      {
+        id: 'asset-low',
+        name: 'Asset Low',
+        type: 'asset',
+        startingBalance: 0,
+        annualRatePct: 1,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 100,
+        monthlyPayment: 0,
+        optimizerMinPaymentMonthly: undefined,
+        snowballEnabled: true,
+        enabled: true,
+      },
+    ];
+
+    const best = pickBestCandidate(buildOptimizeCandidates(state));
+    expect(best.accounts.length).toBe(state.accounts.length);
+    for (const account of best.accounts) {
+      const original = state.accounts.find((item) => item.id === account.id);
+      expect(original).toBeDefined();
+      expect(account.snowballEnabled).toBe(original?.snowballEnabled);
+    }
+  });
 });

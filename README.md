@@ -109,7 +109,9 @@ Optimizer details:
   - fast surrogate phase with aggregated growth pool
   - full-model split-back and local refinement before final candidate ranking
 - Only enabled accounts are changed; disabled accounts remain in place and unchanged.
-- Debt accounts support `Min Payment` to enforce custom floor constraints during optimization.
+- Debt accounts support `Min Payment` to enforce a baseline payment:
+  - during optimization (floor constraint)
+  - real projection uses configured monthly amounts + snowball pool math only
   - You can set this inline on debt rows or in the account menu.
 - Optimizer amount moves use `$50` steps to keep runtime practical.
 - During optimize, the UI shows a modal overlay with:

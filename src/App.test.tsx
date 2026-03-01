@@ -466,9 +466,9 @@ describe('App', () => {
 
     const expectedLevel = targetStep === 0 ? 0 : 100;
     expect(screen.getByTestId('optimizer-selected-priority')).toHaveTextContent(`Optimization Level: ${expectedLevel}`);
-    expect(screen.getByTestId('optimizer-net-worth-value')).toHaveTextContent(/\$-?[\d,]+(?:\.\d{2})?/);
-    expect(screen.getByTestId('optimizer-total-debt-value')).toHaveTextContent(/\$-?[\d,]+(?:\.\d{2})?/);
-    expect(screen.getByTestId('optimizer-total-assets-value')).toHaveTextContent(/\$-?[\d,]+(?:\.\d{2})?/);
+    expect(screen.getByTestId('real-net-worth-value')).toHaveTextContent(/\$-?[\d,]+(?:\.\d{2})?/);
+    expect(screen.getByTestId('real-total-debt-value')).toHaveTextContent(/\$-?[\d,]+(?:\.\d{2})?/);
+    expect(screen.getByTestId('real-total-assets-value')).toHaveTextContent(/\$-?[\d,]+(?:\.\d{2})?/);
   });
 
   it('applies optimizer candidate and undo restores pre-apply snapshot', async () => {

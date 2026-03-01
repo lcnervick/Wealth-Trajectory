@@ -372,11 +372,6 @@ const getProjectionTotals = (result: ProjectionResult): ProjectionTotals => {
   };
 };
 
-const formatDeltaCurrency = (value: number): string => {
-  const abs = formatCurrency(Math.abs(value));
-  return value >= 0 ? `+${abs}` : `-${abs}`;
-};
-
 const formatMetricNumber = (value: number): string =>
   new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(value);
 
@@ -386,6 +381,15 @@ const formatDeltaNumber = (value: number): string => {
 };
 const formatScore = (value: number): string =>
   new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+const signedValueClass = (value: number, invert = false): string => {
+  if (Math.abs(value) < 0.000001) {
+    return 'text-slate-100';
+  }
+
+  const isPositive = value > 0;
+  const isGood = invert ? !isPositive : isPositive;
+  return isGood ? 'text-emerald-300' : 'text-rose-300';
+};
 
 const levelPercentFromIndex = (index: number, totalCandidates: number): number => {
   if (totalCandidates <= 1) {
@@ -475,14 +479,14 @@ const buildOptimizeCandidatesAsync = async (plannerState: PlannerState): Promise
     worker.onmessage = (event: MessageEvent<{ candidates?: OptimizeCandidate[]; error?: string }>) => {
       worker.terminate();
       if (event.data?.error) {
-        resolve([]);
+        resolve(buildOptimizeCandidates(plannerState));
         return;
       }
       resolve(event.data?.candidates ?? []);
     };
     worker.onerror = () => {
       worker.terminate();
-      resolve([]);
+      resolve(buildOptimizeCandidates(plannerState));
     };
     worker.postMessage({ state: plannerState });
   });
@@ -495,6 +499,7 @@ function App() {
   const [optimizePreview, setOptimizePreview] = useState<OptimizePreviewState | null>(null);
   const [optimizeSourceSnapshot, setOptimizeSourceSnapshot] = useState<PlannerState | null>(null);
   const [isOptimizing, setIsOptimizing] = useState<boolean>(false);
+  const [optimizerNotice, setOptimizerNotice] = useState<string>('');
   const [optimizerPhraseCycle, setOptimizerPhraseCycle] = useState<string[]>(() =>
     pickRandomPhrases(OPTIMIZER_STATUS_LINES, OPTIMIZER_PHRASE_COUNT),
   );
@@ -774,6 +779,7 @@ function App() {
     setOptimizerPhraseCycle(pickRandomPhrases(OPTIMIZER_STATUS_LINES, OPTIMIZER_PHRASE_COUNT));
     setOptimizerPhraseIndex(0);
     setOptimizerProgressStarted(false);
+    setOptimizerNotice('');
     setIsOptimizing(true);
 
     await waitMs(import.meta.env.MODE === 'test' ? 0 : 20);
@@ -787,6 +793,7 @@ function App() {
         }
         setOptimizePreview(null);
         setOptimizeSourceSnapshot(null);
+        setOptimizerNotice('No feasible optimized candidates found under current constraints.');
         return;
       }
 
@@ -800,6 +807,7 @@ function App() {
         }
         setOptimizePreview(null);
         setOptimizeSourceSnapshot(null);
+        setOptimizerNotice('Optimizer returned an empty selection. Try relaxing constraints.');
         return;
       }
 
@@ -827,6 +835,7 @@ function App() {
 
     setUndoSnapshot(clonePlannerState(optimizeSourceSnapshot));
     setOptimizeSourceSnapshot(null);
+    setOptimizerNotice('');
     setOptimizePreview(null);
   };
 
@@ -838,6 +847,7 @@ function App() {
     setState(clonePlannerState(undoSnapshot));
     setUndoSnapshot(null);
     setOptimizeSourceSnapshot(null);
+    setOptimizerNotice('');
     setOptimizePreview(null);
   };
 
@@ -846,6 +856,7 @@ function App() {
       setState(clonePlannerState(optimizeSourceSnapshot));
     }
     setOptimizeSourceSnapshot(null);
+    setOptimizerNotice('');
     setOptimizePreview(null);
   };
 
@@ -1040,22 +1051,14 @@ function App() {
   const projectionHorizonMonths = Math.max(1, state.projectionYears * 12);
   const selectedAccountName = accountLookup.get(selectedAccountId)?.name ?? 'Selected Account';
   const periodLabel = metricsView === 'monthly' ? 'Month' : metricsView === 'quarterly' ? 'Quarter' : 'Year';
-  const optimizeNetWorthDelta =
-    selectedOptimizeCandidate && optimizePreview
-      ? selectedOptimizeCandidate.netWorthEnd - optimizePreview.baselineMetrics.netWorth
-      : 0;
-  const optimizeDebtDelta =
-    selectedOptimizeCandidate && optimizePreview
-      ? selectedOptimizeCandidate.totalDebtEnd - optimizePreview.baselineMetrics.totalDebt
-      : 0;
-  const optimizeAssetsDelta =
-    selectedOptimizeCandidate && optimizePreview
-      ? selectedOptimizeCandidate.totalAssetsEnd - optimizePreview.baselineMetrics.totalAssets
-      : 0;
   const optimizeScoreDelta =
     selectedOptimizeCandidate && optimizePreview
       ? selectedOptimizeCandidate.scoreTimeWeightedNetWorth - optimizePreview.baselineMetrics.scoreTimeWeightedNetWorth
       : 0;
+  const plannerModeLabel = optimizePreview ? 'Optimize Preview Mode' : 'Real Mode';
+  const plannerModeClassName = optimizePreview
+    ? 'border-cyan-700 bg-cyan-950/30 text-cyan-100'
+    : 'border-emerald-700 bg-emerald-950/30 text-emerald-100';
   const optimizerActivePhrase = optimizerPhraseCycle[optimizerPhraseIndex] ?? 'Optimizing your plan...';
 
   return (
@@ -1155,9 +1158,57 @@ function App() {
               </div>
             </div>
 
+            <div className="sticky top-4 z-20 rounded-2xl border border-cyan-800 bg-cyan-950/20 p-4 backdrop-blur">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-lg font-medium text-cyan-100">Portfolio Totals</h2>
+                  <span className={`rounded-full border px-2 py-0.5 text-xs ${plannerModeClassName}`}>
+                    {plannerModeLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="text-xs text-cyan-300">Horizon: {state.projectionYears}y</div>
+                </div>
+              </div>
+              <div className="mt-3 grid gap-3 md:grid-cols-3">
+                <div className="rounded-xl border border-cyan-900/70 bg-slate-950/50 p-3">
+                  <div className="text-xs uppercase tracking-wide text-cyan-300">Total Debt</div>
+                  <div
+                    className={`mt-1 text-xl font-semibold ${signedValueClass(projectionTotals.totalDebt, true)}`}
+                    data-testid="real-total-debt-value"
+                  >
+                    {formatCurrency(projectionTotals.totalDebt)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-cyan-900/70 bg-slate-950/50 p-3">
+                  <div className="text-xs uppercase tracking-wide text-cyan-300">Total Assets</div>
+                  <div
+                    className={`mt-1 text-xl font-semibold ${signedValueClass(projectionTotals.totalAssets)}`}
+                    data-testid="real-total-assets-value"
+                  >
+                    {formatCurrency(projectionTotals.totalAssets)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-cyan-900/70 bg-slate-950/50 p-3">
+                  <div className="text-xs uppercase tracking-wide text-cyan-300">Net Worth</div>
+                  <div
+                    className={`mt-1 text-xl font-semibold ${signedValueClass(projectionTotals.netWorth)}`}
+                    data-testid="real-net-worth-value"
+                  >
+                    {formatCurrency(projectionTotals.netWorth)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <div className="mb-3 grid items-center gap-2 md:grid-cols-[1fr_auto_1fr]">
-                <h2 className="text-lg font-medium md:justify-self-start">Accounts</h2>
+                <div className="flex items-center gap-2 md:justify-self-start">
+                  <h2 className="text-lg font-medium">Accounts</h2>
+                  <span className={`rounded-full border px-2 py-0.5 text-xs ${plannerModeClassName}`}>
+                    {plannerModeLabel}
+                  </span>
+                </div>
                 <div className="flex items-center justify-center gap-4 md:justify-self-center">
                   <button
                     className="rounded-lg border border-cyan-700 px-3 py-1.5 text-sm text-cyan-200 hover:bg-cyan-950/30 disabled:cursor-not-allowed disabled:opacity-40"
@@ -1186,6 +1237,11 @@ function App() {
                   </button>
                 </div>
               </div>
+              {optimizerNotice ? (
+                <div className="mb-3 rounded-lg border border-amber-700 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+                  {optimizerNotice}
+                </div>
+              ) : null}
 
               {optimizePreview && selectedOptimizeCandidate ? (
                 <div className="mb-3 rounded-xl border border-cyan-800 bg-cyan-950/20 p-3">
@@ -1224,7 +1280,7 @@ function App() {
                     </div>
                   </div>
 
-                  <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+                  <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
                     <div className="rounded-lg border border-cyan-900/70 bg-slate-950/40 p-2">
                       <div className="text-[11px] uppercase tracking-wide text-cyan-300">Time-Weighted Score</div>
                       <div className="text-sm font-semibold">
@@ -1232,33 +1288,6 @@ function App() {
                       </div>
                       <div className={`text-xs ${optimizeScoreDelta >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
                         {formatDeltaNumber(optimizeScoreDelta)} vs current
-                      </div>
-                    </div>
-                    <div className="rounded-lg border border-cyan-900/70 bg-slate-950/40 p-2">
-                      <div className="text-[11px] uppercase tracking-wide text-cyan-300">Net Worth</div>
-                      <div className="text-sm font-semibold" data-testid="optimizer-net-worth-value">
-                        {formatCurrency(selectedOptimizeCandidate.netWorthEnd)}
-                      </div>
-                      <div className={`text-xs ${optimizeNetWorthDelta >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
-                        {formatDeltaCurrency(optimizeNetWorthDelta)} vs current
-                      </div>
-                    </div>
-                    <div className="rounded-lg border border-cyan-900/70 bg-slate-950/40 p-2">
-                      <div className="text-[11px] uppercase tracking-wide text-cyan-300">Total Debt</div>
-                      <div className="text-sm font-semibold" data-testid="optimizer-total-debt-value">
-                        {formatCurrency(selectedOptimizeCandidate.totalDebtEnd)}
-                      </div>
-                      <div className={`text-xs ${optimizeDebtDelta <= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
-                        {formatDeltaCurrency(optimizeDebtDelta)} vs current
-                      </div>
-                    </div>
-                    <div className="rounded-lg border border-cyan-900/70 bg-slate-950/40 p-2">
-                      <div className="text-[11px] uppercase tracking-wide text-cyan-300">Total Assets</div>
-                      <div className="text-sm font-semibold" data-testid="optimizer-total-assets-value">
-                        {formatCurrency(selectedOptimizeCandidate.totalAssetsEnd)}
-                      </div>
-                      <div className={`text-xs ${optimizeAssetsDelta >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
-                        {formatDeltaCurrency(optimizeAssetsDelta)} vs current
                       </div>
                     </div>
                     <div className="rounded-lg border border-cyan-900/70 bg-slate-950/40 p-2">
@@ -1310,6 +1339,12 @@ function App() {
                   const amount = getMonthlyAmount(account);
                   const isDropTarget = dropTargetAccountId === account.id && draggedAccountId !== account.id;
                   const minAmountLabel = account.type === 'debt' ? 'Min Payment' : 'Min Contribution';
+                  const typeBadgeClass =
+                    account.type === 'debt'
+                      ? 'border-rose-700/70 bg-rose-950/40 text-rose-200'
+                      : account.type === 'asset'
+                        ? 'border-emerald-700/70 bg-emerald-950/40 text-emerald-200'
+                        : 'border-amber-700/70 bg-amber-950/40 text-amber-200';
 
                   return (
                     <div
@@ -1318,8 +1353,10 @@ function App() {
                       onDragOver={(event) => onDragOver(event, account.id)}
                       onDragLeave={() => onDragLeave(account.id)}
                       onDrop={(event) => onDrop(event, account.id)}
-                      className={`rounded-xl border bg-slate-950/60 p-2 ${
-                        isDropTarget ? 'border-cyan-400' : 'border-slate-800'
+                      className={`rounded-xl border p-2 transition-colors ${
+                        isDropTarget ? 'border-cyan-400 bg-cyan-950/20' : 'border-slate-800 bg-slate-950/60'
+                      } ${
+                        account.enabled ? '' : 'opacity-60 saturate-50'
                       }`}
                     >
                       <div className="grid min-w-[1120px] grid-cols-[auto_minmax(180px,1fr)_150px_120px_150px_150px_auto] items-end gap-2">
@@ -1334,7 +1371,22 @@ function App() {
                           ::
                         </button>
                         <label className="text-xs uppercase tracking-wide text-slate-400">
-                          Name
+                          <span className="flex items-center gap-2">
+                            <span>Name</span>
+                            <span className={`rounded-md border px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal ${typeBadgeClass}`}>
+                              {accountTypeLabel[account.type]}
+                            </span>
+                            {account.snowballEnabled ? (
+                              <span className="rounded-md border border-cyan-700/70 bg-cyan-950/40 px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal text-cyan-200">
+                                Snowball
+                              </span>
+                            ) : null}
+                            {!account.enabled ? (
+                              <span className="rounded-md border border-slate-600 bg-slate-900/70 px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal text-slate-300">
+                                Disabled
+                              </span>
+                            ) : null}
+                          </span>
                           <input
                             aria-label={`Account Name ${account.id}`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"
@@ -1950,7 +2002,7 @@ function App() {
                   }}
                 />
               </div>
-              <div className="mt-4 text-sm text-slate-300">Exploring account order, monthly amounts, and snowball settings...</div>
+              <div className="mt-4 text-sm text-slate-300">Exploring account order and monthly amounts using your current snowball settings...</div>
             </div>
           </div>
         ) : null}

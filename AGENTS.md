@@ -43,6 +43,7 @@ The planner currently supports:
   - optimize modal with fixed 7.5-second countdown/progress bar and 3 phrase slots (2.5s each)
 - Debt optimizer floor:
   - per-debt `optimizerMinPaymentMonthly` used as optimizer payment floor
+  - real projection does not automatically apply optimizer floor as baseline payment
 - Persistence:
   - debounced localStorage autosave
   - JSON export/import

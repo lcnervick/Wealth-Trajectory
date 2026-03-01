@@ -131,6 +131,23 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
       state.consumablesMode === 'amount' ? state.consumablesValue : income * (state.consumablesValue / 100);
     const bills = state.billsMonthly;
     const tithing = income * (state.tithingPct / 100);
+    const eventDeltaByAccount = new Map<string, number>();
+
+    for (const account of enabledAccounts) {
+      const eventDelta = state.events
+        .filter((event) => event.targetAccountId === account.id)
+        .filter((event) => {
+          if (event.endMonthIndex !== undefined && event.endMonthIndex < event.startMonthIndex) {
+            uniqueWarning(warnings, `Event "${event.name}" has an invalid timing window and was ignored.`);
+            return false;
+          }
+
+          return eventMatchesMonth(event, monthIndex, monthDate);
+        })
+        .reduce((sum, event) => sum + signedEventDelta(account.type, event.kind, event.amount), 0);
+
+      eventDeltaByAccount.set(account.id, eventDelta);
+    }
 
     const nonSnowballDebtPayments = enabledAccounts
       .filter((account) => account.type === 'debt' && !account.snowballEnabled)
@@ -141,7 +158,12 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
       .reduce((sum, account) => sum + Math.max(0, account.monthlyContribution), 0);
 
     const residualBeforeDynamic =
-      income - consumables - bills - tithing - nonSnowballDebtPayments - nonSnowballFixedContributions;
+      income -
+      consumables -
+      bills -
+      tithing -
+      nonSnowballDebtPayments -
+      nonSnowballFixedContributions;
 
     if (residualBeforeDynamic < 0) {
       uniqueWarning(
@@ -164,23 +186,6 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
 
     const snowballAllocationByAccount = new Map<string, number>();
     let remainingSnowballPool = desiredSnowballPool;
-    const eventDeltaByAccount = new Map<string, number>();
-
-    for (const account of enabledAccounts) {
-      const eventDelta = state.events
-        .filter((event) => event.targetAccountId === account.id)
-        .filter((event) => {
-          if (event.endMonthIndex !== undefined && event.endMonthIndex < event.startMonthIndex) {
-            uniqueWarning(warnings, `Event "${event.name}" has an invalid timing window and was ignored.`);
-            return false;
-          }
-
-          return eventMatchesMonth(event, monthIndex, monthDate);
-        })
-        .reduce((sum, event) => sum + signedEventDelta(account.type, event.kind, event.amount), 0);
-
-      eventDeltaByAccount.set(account.id, eventDelta);
-    }
 
     for (const account of enabledAccounts) {
       if (!account.snowballEnabled || remainingSnowballPool <= 0) {
@@ -195,19 +200,20 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
 
       const plannedMonthlyAmount =
         account.type === 'debt' ? Math.max(0, account.monthlyPayment) : Math.max(0, account.monthlyContribution);
+      const plannedDynamicAmount = plannedMonthlyAmount;
 
-      if (plannedMonthlyAmount <= 0) {
+      if (plannedDynamicAmount <= 0) {
         continue;
       }
 
-      let maxFundableAmount = plannedMonthlyAmount;
+      let maxFundableAmount = plannedDynamicAmount;
 
       if (account.type === 'debt') {
         const monthlyRate = accountMonthlyRate(account, monthDate);
         const interestDelta = startBalance * monthlyRate;
         const eventDelta = eventDeltaByAccount.get(account.id) ?? 0;
         const debtDueBeforePayment = Math.max(0, startBalance + interestDelta + eventDelta);
-        maxFundableAmount = Math.min(plannedMonthlyAmount, debtDueBeforePayment);
+        maxFundableAmount = Math.min(plannedDynamicAmount, debtDueBeforePayment);
       }
 
       const fundedAmount = Math.min(maxFundableAmount, remainingSnowballPool);
@@ -230,9 +236,8 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
       const monthlyRate = accountMonthlyRate(account, monthDate);
       const plannedMonthlyAmount =
         account.type === 'debt' ? Math.max(0, account.monthlyPayment) : Math.max(0, account.monthlyContribution);
-      const fundedMonthlyAmount = account.snowballEnabled
-        ? (snowballAllocationByAccount.get(account.id) ?? 0)
-        : plannedMonthlyAmount;
+      const fundedMonthlyAmount =
+        account.snowballEnabled ? (snowballAllocationByAccount.get(account.id) ?? 0) : plannedMonthlyAmount;
       const fixedAmount = account.type === 'debt' ? -fundedMonthlyAmount : fundedMonthlyAmount;
       const baseContribution = fixedAmount;
 

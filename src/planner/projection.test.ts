@@ -416,4 +416,43 @@ describe('runProjection', () => {
     expect(debtBRow.contributionOrPayment).toBeCloseTo(-(200 - (100 + debtARow.interestDelta)), 8);
     expect(result.cashFlow[0].residualAllocated).toBeCloseTo(200, 8);
   });
+
+  it('keeps snowball pool sequential and does not apply optimizer minimum as projection baseline', () => {
+    const state = baseState();
+    state.incomeMonthly = 2000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 500;
+    state.accounts = [
+      {
+        id: 'heloc',
+        name: 'HELOC',
+        type: 'debt',
+        startingBalance: 10000,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 1575,
+        optimizerMinPaymentMonthly: 1575,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'growth',
+        name: 'Growth',
+        type: 'bucket',
+        startingBalance: 0,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 500,
+        monthlyPayment: 0,
+        snowballEnabled: true,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+
+    expect(result.rowsByAccount.heloc[0]?.contributionOrPayment).toBe(-500);
+    expect(result.cashFlow[0]?.residualAllocated).toBe(500);
+  });
 });

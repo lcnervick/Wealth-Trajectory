@@ -125,16 +125,8 @@ const normalizeWeights = (weights: number[]): number[] => {
   return positive.map((value) => value / sum);
 };
 
-const buildBaselineGrowthWeights = (growthAccounts: Account[]): number[] => {
-  const contributionWeights = growthAccounts.map((account) => Math.max(0, account.monthlyContribution));
-  const contributionSum = contributionWeights.reduce((sum, value) => sum + value, 0);
-
-  if (contributionSum > 0) {
-    return normalizeWeights(contributionWeights);
-  }
-
-  return normalizeWeights(growthAccounts.map((account) => Math.max(0, account.annualRatePct) + 1));
-};
+const buildBaselineGrowthWeights = (growthAccounts: Account[]): number[] =>
+  normalizeWeights(growthAccounts.map((account) => Math.max(0, account.annualRatePct) + 1));
 
 export const aggregateGrowthPoolEvents = (
   events: ScheduledEvent[],
@@ -153,6 +145,7 @@ export const aggregateGrowthPoolEvents = (
 export const buildGrowthPoolSurrogate = (growthAccounts: Account[]): GrowthPoolSurrogate => {
   const baselineWeights = buildBaselineGrowthWeights(growthAccounts);
   const startingBalance = growthAccounts.reduce((sum, account) => sum + account.startingBalance, 0);
+  const growthPoolSnowballEnabled = growthAccounts.some((account) => account.snowballEnabled);
   const weightedMonthlyRate = growthAccounts.reduce(
     (sum, account, index) => sum + estimateMonthlyRate(account) * (baselineWeights[index] ?? 0),
     0,
@@ -171,7 +164,7 @@ export const buildGrowthPoolSurrogate = (growthAccounts: Account[]): GrowthPoolS
       monthlyContribution: growthAccounts.reduce((sum, account) => sum + Math.max(0, account.monthlyContribution), 0),
       monthlyPayment: 0,
       optimizerMinPaymentMonthly: undefined,
-      snowballEnabled: true,
+      snowballEnabled: growthPoolSnowballEnabled,
       enabled: true,
     },
     sourceGrowthAccounts: growthAccounts,
@@ -353,7 +346,7 @@ const buildSurrogateState = (
       orderedAccounts.push({
         ...growthPoolAccount,
         monthlyContribution: genome.monthlyAmountById[GROWTH_POOL_ID] ?? growthPoolAccount.monthlyContribution,
-        snowballEnabled: genome.snowballEnabledById[GROWTH_POOL_ID] ?? true,
+        snowballEnabled: growthPoolAccount.snowballEnabled,
       });
       continue;
     }
@@ -367,7 +360,7 @@ const buildSurrogateState = (
       ...debt,
       monthlyPayment: genome.monthlyAmountById[id] ?? debt.monthlyPayment,
       monthlyContribution: 0,
-      snowballEnabled: genome.snowballEnabledById[id] ?? debt.snowballEnabled,
+      snowballEnabled: debt.snowballEnabled,
     });
   }
 
@@ -414,7 +407,7 @@ const makeSeedGenome = (
     [GROWTH_POOL_ID]: roundToStep(growthPool.account.monthlyContribution, step),
   };
   const snowballEnabledById: Record<string, boolean> = {
-    [GROWTH_POOL_ID]: true,
+    [GROWTH_POOL_ID]: growthPool.account.snowballEnabled,
   };
 
   for (const debt of debts) {
@@ -440,7 +433,7 @@ const mutateGenome = (
   const mutationCount = Math.max(1, Math.floor(Math.random() * 4));
 
   for (let i = 0; i < mutationCount; i += 1) {
-    const mutationType = randomChoice(['amount', 'order', 'snowball', 'transfer'] as const);
+    const mutationType = randomChoice(['amount', 'order', 'transfer'] as const);
 
     if (mutationType === 'amount') {
       const id = randomChoice([...debtIds, GROWTH_POOL_ID]);
@@ -461,12 +454,6 @@ const mutateGenome = (
       const tmp = next.order[a];
       next.order[a] = next.order[b];
       next.order[b] = tmp;
-      continue;
-    }
-
-    if (mutationType === 'snowball') {
-      const id = randomChoice([...debtIds, GROWTH_POOL_ID]);
-      next.snowballEnabledById[id] = !next.snowballEnabledById[id];
       continue;
     }
 
@@ -499,9 +486,6 @@ const crossoverGenome = (a: OptimizeGenome, b: OptimizeGenome, debtIds: string[]
   for (const id of [...debtIds, GROWTH_POOL_ID]) {
     if (Math.random() < 0.5) {
       child.monthlyAmountById[id] = b.monthlyAmountById[id] ?? child.monthlyAmountById[id];
-    }
-    if (Math.random() < 0.5) {
-      child.snowballEnabledById[id] = b.snowballEnabledById[id] ?? child.snowballEnabledById[id];
     }
   }
 
@@ -666,7 +650,7 @@ const buildFullAccountsFromGenome = (
         ...base,
         monthlyContribution: 0,
         monthlyPayment: genome.monthlyAmountById[id] ?? base.monthlyPayment,
-        snowballEnabled: genome.snowballEnabledById[id] ?? base.snowballEnabled,
+        snowballEnabled: base.snowballEnabled,
       });
       continue;
     }
@@ -675,7 +659,7 @@ const buildFullAccountsFromGenome = (
       ...base,
       monthlyPayment: 0,
       monthlyContribution: growthAmountById.get(id) ?? base.monthlyContribution,
-      snowballEnabled: genome.snowballEnabledById[GROWTH_POOL_ID] ?? base.snowballEnabled,
+      snowballEnabled: base.snowballEnabled,
     });
   }
 
