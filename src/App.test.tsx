@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import App from './App';
 import { getStorageKey } from './planner/storage';
 import type { PlannerState } from './planner/types';
+import { ONBOARDING_STORAGE_KEY, TERMS_VERSION } from './onboarding/storage';
 
 const seedState = (state: PlannerState): void => {
   localStorage.setItem(
@@ -11,6 +12,18 @@ const seedState = (state: PlannerState): void => {
       schemaVersion: 1,
       savedAt: '2026-01-01T00:00:00.000Z',
       state,
+    }),
+  );
+};
+
+const seedOnboarding = (payload: Partial<{ termsAcceptedAt: string; tourStatus: 'not_started' | 'skipped' | 'completed'; tourStartedAt: string }>): void => {
+  localStorage.setItem(
+    ONBOARDING_STORAGE_KEY,
+    JSON.stringify({
+      termsVersion: TERMS_VERSION,
+      termsAcceptedAt: payload.termsAcceptedAt,
+      tourStatus: payload.tourStatus ?? 'not_started',
+      tourStartedAt: payload.tourStartedAt,
     }),
   );
 };
@@ -40,6 +53,249 @@ const baseState = (): PlannerState => ({
 describe('App', () => {
   beforeEach(() => {
     localStorage.clear();
+  });
+
+  it('shows mandatory terms on first load with no prior planner state', () => {
+    render(<App />);
+    expect(screen.getByText('Before You Use This Planner')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'I Understand and Continue' })).toBeInTheDocument();
+  });
+
+  it('accepting terms starts the guided setup tour for new users', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: 'I Understand and Continue' }));
+    expect(await screen.findByText('Guided Setup')).toBeInTheDocument();
+    expect(screen.getByText(/Step 1 of/i)).toBeInTheDocument();
+  });
+
+  it('does not force onboarding for existing users with saved planner state', () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        type: 'asset',
+        startingBalance: 100,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    render(<App />);
+
+    expect(screen.queryByText('Before You Use This Planner')).not.toBeInTheDocument();
+    expect(screen.queryByText('Guided Setup')).not.toBeInTheDocument();
+  });
+
+  it('starts tour from the Take Tour button in the header', async () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        type: 'asset',
+        startingBalance: 0,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+    seedOnboarding({
+      termsAcceptedAt: new Date('2026-03-02T00:00:00.000Z').toISOString(),
+      tourStatus: 'completed',
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: 'Take Tour' }));
+    expect(await screen.findByText('Guided Setup')).toBeInTheDocument();
+  });
+
+  it('auto-opens account menu and events section during relevant tour steps', async () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'debt-1',
+        name: 'Debt One',
+        type: 'debt',
+        startingBalance: 15000,
+        annualRatePct: 6,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 500,
+        optimizerMinPaymentMonthly: 100,
+        amortized: false,
+        amortizedStartDate: undefined,
+        escrowMonthly: 0,
+        originationAmount: 15000,
+        amortizationTermYears: 30,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+    seedOnboarding({
+      termsAcceptedAt: new Date('2026-03-02T00:00:00.000Z').toISOString(),
+      tourStatus: 'completed',
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Take Tour' }));
+
+    for (let i = 0; i < 20; i += 1) {
+      if (screen.queryByLabelText('Account Type debt-1')) {
+        break;
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    }
+    expect(screen.getByLabelText('Account Type debt-1')).toBeInTheDocument();
+
+    for (let i = 0; i < 25; i += 1) {
+      if (screen.queryByLabelText(/Event Name/i)) {
+        break;
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    }
+    expect(await screen.findByLabelText(/Event Name/i)).toBeInTheDocument();
+  }, 15000);
+
+  it('defaults amortization start date during tour when left blank', async () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'debt-1',
+        name: 'Debt One',
+        type: 'debt',
+        startingBalance: 15000,
+        annualRatePct: 6,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 500,
+        optimizerMinPaymentMonthly: 100,
+        amortized: false,
+        amortizedStartDate: undefined,
+        escrowMonthly: 0,
+        originationAmount: 15000,
+        amortizationTermYears: 30,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+    seedOnboarding({
+      termsAcceptedAt: new Date('2026-03-02T00:00:00.000Z').toISOString(),
+      tourStatus: 'completed',
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Take Tour' }));
+
+    for (let i = 0; i < 30; i += 1) {
+      if (screen.queryByLabelText('Amortization Start Date debt-1')) {
+        break;
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    }
+
+    const startDateInput = await screen.findByLabelText('Amortization Start Date debt-1');
+    expect(startDateInput).toHaveValue('');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByLabelText('Amortization Start Date debt-1')).toHaveValue('2024-08-01');
+  }, 15000);
+
+  it('removes tour-added helper event when tour ends', async () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'debt-1',
+        name: 'Debt One',
+        type: 'debt',
+        startingBalance: 15000,
+        annualRatePct: 6,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 500,
+        optimizerMinPaymentMonthly: 100,
+        amortized: false,
+        amortizedStartDate: undefined,
+        escrowMonthly: 0,
+        originationAmount: 15000,
+        amortizationTermYears: 30,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+    seedOnboarding({
+      termsAcceptedAt: new Date('2026-03-02T00:00:00.000Z').toISOString(),
+      tourStatus: 'completed',
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Take Tour' }));
+
+    for (let i = 0; i < 25; i += 1) {
+      if (screen.queryByLabelText(/Event Name/i)) {
+        break;
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    }
+
+    expect(await screen.findByLabelText(/Event Name/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Skip Tour' }));
+    expect(screen.queryByLabelText(/Event Name/i)).not.toBeInTheDocument();
+    expect(screen.getByText('No events configured.')).toBeInTheDocument();
+  }, 15000);
+
+  it('supports next/back and skip controls in the tour panel', async () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        type: 'asset',
+        startingBalance: 0,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 0,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+    seedOnboarding({
+      termsAcceptedAt: new Date('2026-03-02T00:00:00.000Z').toISOString(),
+      tourStatus: 'not_started',
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText('Guided Setup')).toBeInTheDocument();
+    expect(screen.getByText(/Step \d+ of \d+/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText(/Step \d+ of \d+/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByText(/Step \d+ of \d+/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Skip Tour' }));
+    expect(screen.queryByText('Guided Setup')).not.toBeInTheDocument();
   });
 
   it('shows projection years control in end balances header and removes global assumptions section', () => {
@@ -704,33 +960,4 @@ describe('App', () => {
     expect(screen.queryByLabelText('Duration evt-1')).not.toBeInTheDocument();
   });
 
-  it('shows snowball debug table when toggled in account metrics', async () => {
-    const state = baseState();
-    state.incomeMonthly = 2000;
-    state.bucketMode = 'amount';
-    state.bucketValue = 500;
-    state.accounts = [
-      {
-        id: 'debt-a',
-        name: 'Debt A',
-        type: 'debt',
-        startingBalance: 1000,
-        annualRatePct: 0,
-        compoundingFrequency: 'monthly',
-        monthlyContribution: 0,
-        monthlyPayment: 200,
-        snowballEnabled: true,
-        enabled: true,
-      },
-    ];
-    seedState(state);
-
-    const user = userEvent.setup();
-    render(<App />);
-
-    expect(screen.queryByText('Snowball Debug (Monthly)')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('checkbox', { name: /Show Snowball Debug/i }));
-    expect(screen.getByText('Snowball Debug (Monthly)')).toBeInTheDocument();
-    expect(screen.getAllByText(/Debt A:/).length).toBeGreaterThan(0);
-  });
 });

@@ -5,7 +5,7 @@ import { createDefaultPlannerState } from './planner/defaults';
 import { clampPercent, formatCurrency, formatNumber, toNumber } from './planner/format';
 import { buildOptimizeCandidates } from './planner/optimizer';
 import { getAccountEndBalances, getAccountRows, runProjection } from './planner/projection';
-import { exportPlannerState, importPlannerState, loadPlannerState, savePlannerState } from './planner/storage';
+import { exportPlannerState, getStorageKey, importPlannerState, loadPlannerState, savePlannerState } from './planner/storage';
 import type {
   Account,
   ConsumablesMode,
@@ -18,9 +18,29 @@ import type { OptimizeCandidate } from './planner/optimizer';
 import { uid } from './planner/uid';
 import { validatePlannerState } from './planner/validation';
 import optimizerPhrases from './data/optimizer-phrases.json';
+import {
+  ensureGrandfathering,
+  saveOnboardingState,
+  shouldAutoStartTour,
+  shouldShowTerms,
+} from './onboarding/storage';
+import type { OnboardingState } from './onboarding/storage';
+import { buildTourSteps } from './onboarding/tour';
+import type { TourStep } from './onboarding/tour';
 
 const saveDelayMs = 300;
 const themeStorageKey = 'wealth-planner-theme';
+const plannerStorageKey = getStorageKey();
+const tourTargetRetryAttempts = 10;
+const tourTargetRetryDelayMs = 80;
+const defaultTourAmortizationStartDate = '2024-08-01';
+
+interface TourTargetRect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
 
 const accountTypeLabel: Record<Account['type'], string> = {
   debt: 'Debt',
@@ -819,7 +839,36 @@ const buildOptimizeCandidatesAsync = async (plannerState: PlannerState): Promise
   });
 };
 
+const hasPersistedPlannerData = (): boolean => {
+  try {
+    return localStorage.getItem(plannerStorageKey) !== null;
+  } catch {
+    return false;
+  }
+};
+
+const findByAriaLabel = (label: string): HTMLElement | null => {
+  const matches = document.querySelectorAll<HTMLElement>('[aria-label]');
+  for (const match of matches) {
+    if (match.getAttribute('aria-label') === label) {
+      return match;
+    }
+  }
+  return null;
+};
+
+const getTargetRect = (element: HTMLElement): TourTargetRect => {
+  const rect = element.getBoundingClientRect();
+  return {
+    top: rect.top,
+    left: rect.left,
+    width: rect.width,
+    height: rect.height,
+  };
+};
+
 function App() {
+  const initOnboarding = (): OnboardingState => ensureGrandfathering(hasPersistedPlannerData());
   const [themeMode, setThemeMode] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem(themeStorageKey);
     if (saved === 'light' || saved === 'dark') {
@@ -828,10 +877,18 @@ function App() {
 
     return 'dark';
   });
+  const [onboarding, setOnboarding] = useState<OnboardingState>(initOnboarding);
+  const [showTermsModal, setShowTermsModal] = useState<boolean>(() => shouldShowTerms(initOnboarding()));
+  const [pendingTourAfterTerms, setPendingTourAfterTerms] = useState<boolean>(() => shouldShowTerms(initOnboarding()));
+  const [tourActive, setTourActive] = useState<boolean>(false);
+  const [tourSteps, setTourSteps] = useState<TourStep[]>([]);
+  const [tourStepIndex, setTourStepIndex] = useState<number>(0);
+  const [tourTargetRect, setTourTargetRect] = useState<TourTargetRect | null>(null);
+  const [tourNotices, setTourNotices] = useState<string[]>([]);
+  const [tourAddedEventId, setTourAddedEventId] = useState<string | null>(null);
   const [state, setState] = useState<PlannerState>(() => loadPlannerState());
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [metricsView, setMetricsView] = useState<MetricsView>('monthly');
-  const [showSnowballDebug, setShowSnowballDebug] = useState<boolean>(false);
   const [optimizePreview, setOptimizePreview] = useState<OptimizePreviewState | null>(null);
   const [optimizeSourceSnapshot, setOptimizeSourceSnapshot] = useState<PlannerState | null>(null);
   const [isOptimizing, setIsOptimizing] = useState<boolean>(false);
@@ -859,6 +916,8 @@ function App() {
     accounts: false,
     events: false,
   });
+  const tourAutoStartRef = useRef<boolean>(false);
+  const tourFocusElementRef = useRef<HTMLElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
@@ -956,6 +1015,22 @@ function App() {
   }, [themeMode]);
 
   useEffect(() => {
+    if (tourAutoStartRef.current || showTermsModal || tourActive) {
+      return;
+    }
+
+    if (!shouldAutoStartTour(onboarding)) {
+      return;
+    }
+
+    tourAutoStartRef.current = true;
+    setPendingTourAfterTerms(false);
+    openTour();
+  }, [onboarding, showTermsModal, tourActive]);
+
+  useEffect(() => () => clearTourFocus(), []);
+
+  useEffect(() => {
     if (!isOptimizing) {
       setOptimizerProgressStarted(false);
       setOptimizerPhraseIndex(0);
@@ -1016,17 +1091,6 @@ function App() {
   const rows = useMemo(() => getAccountRows(projection, selectedAccountId), [projection, selectedAccountId]);
   const mortgageRows = useMemo(() => buildAccountTableRows(rows), [rows]);
   const tableRows = useMemo(() => aggregateProjectionRows(mortgageRows, metricsView), [mortgageRows, metricsView]);
-  const snowballDebugAccountIds = useMemo(
-    () =>
-      state.accounts
-        .filter((account) => account.enabled && account.type === 'debt' && account.snowballEnabled)
-        .map((account) => account.id),
-    [state.accounts],
-  );
-  const accountNameById = useMemo(() => {
-    const entries = state.accounts.map((account) => [account.id, account.name] as const);
-    return Object.fromEntries(entries) as Record<string, string>;
-  }, [state.accounts]);
   const monthOneAllocationCards = useMemo(() => {
     const monthOneCashFlow = projection.cashFlow[0];
     const monthOneSnowball = projection.snowballDebug[0];
@@ -1105,14 +1169,83 @@ function App() {
     const allWarnings = [...validatePlannerState(state), ...projection.warnings];
     return [...new Set(allWarnings)];
   }, [state, projection.warnings]);
+  const notificationMessages = useMemo(() => [...warnings, ...tourNotices], [warnings, tourNotices]);
   const visibleWarnings = useMemo(
-    () => warnings.filter((warning) => !dismissedWarnings.includes(warning)),
-    [warnings, dismissedWarnings],
+    () => (tourActive ? [] : notificationMessages.filter((warning) => !dismissedWarnings.includes(warning))),
+    [tourActive, notificationMessages, dismissedWarnings],
   );
 
   useEffect(() => {
-    setDismissedWarnings((prev) => prev.filter((warning) => warnings.includes(warning)));
-  }, [warnings]);
+    setDismissedWarnings((prev) => prev.filter((warning) => notificationMessages.includes(warning)));
+  }, [notificationMessages]);
+
+  const updateOnboarding = (updater: (prev: OnboardingState) => OnboardingState): void => {
+    setOnboarding((prev) => {
+      const next = updater(prev);
+      saveOnboardingState(next);
+      return next;
+    });
+  };
+
+  const clearTourFocus = (): void => {
+    const previous = tourFocusElementRef.current;
+    if (previous) {
+      previous.classList.remove('tour-focus');
+    }
+    tourFocusElementRef.current = null;
+  };
+
+  const closeTour = (status?: 'skipped' | 'completed'): void => {
+    clearTourFocus();
+    if (tourAddedEventId) {
+      setState((prev) => ({
+        ...prev,
+        events: prev.events.filter((eventItem) => eventItem.id !== tourAddedEventId),
+      }));
+    }
+    setTourAddedEventId(null);
+    setTourActive(false);
+    setTourSteps([]);
+    setTourStepIndex(0);
+    setTourTargetRect(null);
+    if (status) {
+      updateOnboarding((prev) => ({
+        ...prev,
+        tourStatus: status,
+        tourStartedAt: prev.tourStartedAt ?? new Date().toISOString(),
+      }));
+    }
+  };
+
+  const openTour = (): void => {
+    const steps = buildTourSteps({ firstAccount: state.accounts[0] });
+    if (steps.length === 0) {
+      return;
+    }
+
+    closeMenu();
+    setActiveInfoKey(null);
+    if (optimizePreview) {
+      closeOptimizerPreview();
+    }
+    updateOnboarding((prev) => ({
+      ...prev,
+      tourStartedAt: prev.tourStartedAt ?? new Date().toISOString(),
+    }));
+    setTourSteps(steps);
+    setTourStepIndex(0);
+    setTourTargetRect(null);
+    setTourAddedEventId(null);
+    setTourActive(true);
+  };
+
+  const addTourNotice = (message: string): void => {
+    setTourNotices((prev) => (prev.includes(message) ? prev : [...prev, message]));
+  };
+
+  const dismissTourNotice = (message: string): void => {
+    setTourNotices((prev) => prev.filter((item) => item !== message));
+  };
 
   const projectionTotals = useMemo(() => getProjectionTotals(projection), [projection]);
   const selectedOptimizeCandidate = useMemo(() => {
@@ -1308,6 +1441,81 @@ function App() {
     });
   };
 
+  const currentTourStep = tourActive ? tourSteps[tourStepIndex] : null;
+
+  const applyTourDefaultsForCurrentStep = (): void => {
+    if (!currentTourStep) {
+      return;
+    }
+
+    if (currentTourStep.id !== 'account-menu-start-date') {
+      return;
+    }
+
+    const firstAccount = state.accounts[0];
+    if (!firstAccount || firstAccount.type !== 'debt') {
+      return;
+    }
+
+    if (firstAccount.amortizedStartDate && firstAccount.amortizedStartDate.trim().length > 0) {
+      return;
+    }
+
+    updateAccount(firstAccount.id, (prev) => ({
+      ...prev,
+      amortizedStartDate: defaultTourAmortizationStartDate,
+    }));
+  };
+
+  const goToNextTourStep = (): void => {
+    if (!tourActive) {
+      return;
+    }
+
+    applyTourDefaultsForCurrentStep();
+
+    if (tourStepIndex >= tourSteps.length - 1) {
+      closeTour('completed');
+      return;
+    }
+
+    setTourStepIndex((prev) => Math.min(prev + 1, tourSteps.length - 1));
+  };
+
+  const goToPreviousTourStep = (): void => {
+    if (!tourActive) {
+      return;
+    }
+
+    setTourStepIndex((prev) => Math.max(0, prev - 1));
+  };
+
+  const skipTour = (): void => {
+    closeTour('skipped');
+  };
+
+  const acceptTermsAndContinue = (): void => {
+    updateOnboarding((prev) => ({
+      ...prev,
+      termsAcceptedAt: prev.termsAcceptedAt ?? new Date().toISOString(),
+    }));
+    setShowTermsModal(false);
+
+    if (pendingTourAfterTerms || shouldAutoStartTour({ ...onboarding, termsAcceptedAt: new Date().toISOString() })) {
+      setPendingTourAfterTerms(false);
+      openTour();
+    }
+  };
+
+  const openTakeTour = (): void => {
+    setPendingTourAfterTerms(true);
+    if (shouldShowTerms(onboarding)) {
+      setShowTermsModal(true);
+      return;
+    }
+    openTour();
+  };
+
   const closeMenu = (): void => {
     setOpenMenuAccountId('');
   };
@@ -1344,6 +1552,9 @@ function App() {
   };
 
   const openInfo = (key: string): void => {
+    if (tourActive) {
+      return;
+    }
     setActiveInfoKey(key);
   };
 
@@ -1353,11 +1564,172 @@ function App() {
 
   const dismissWarning = (warning: string): void => {
     setDismissedWarnings((prev) => (prev.includes(warning) ? prev : [...prev, warning]));
+    dismissTourNotice(warning);
   };
 
   const toggleSection = (section: 'cashFlow' | 'accounts' | 'events'): void => {
     setCollapsedSections((prev) => ({ ...prev, [section]: !prev[section] }));
   };
+
+  const ensureSectionOpen = (section: 'cashFlow' | 'accounts' | 'events'): void => {
+    setCollapsedSections((prev) => (prev[section] ? { ...prev, [section]: false } : prev));
+  };
+
+  const runTourBeforeEnter = (step: TourStep): void => {
+    if (!step.beforeEnter) {
+      return;
+    }
+
+    if (step.beforeEnter.section) {
+      ensureSectionOpen(step.beforeEnter.section);
+    }
+
+    if (step.beforeEnter.ensureFirstEvent) {
+      if (state.events.length === 0) {
+        const targetAccountId = state.accounts[0]?.id;
+        if (targetAccountId) {
+          const helperEvent = createEvent(targetAccountId);
+          setTourAddedEventId(helperEvent.id);
+          setState((prev) => ({
+            ...prev,
+            events: [...prev.events, helperEvent],
+          }));
+        }
+      }
+    }
+
+    if (step.beforeEnter.eventFrequency) {
+      setState((prev) => {
+        if (prev.events.length === 0) {
+          return prev;
+        }
+
+        const [firstEvent, ...rest] = prev.events;
+        const updatedFirst = withEventFrequency(firstEvent, step.beforeEnter?.eventFrequency ?? firstEvent.frequency, prev.projectionYears * 12);
+        return {
+          ...prev,
+          events: [updatedFirst, ...rest],
+        };
+      });
+    }
+
+    if (step.beforeEnter.openAccountMenu) {
+      const firstAccountId = state.accounts[0]?.id;
+      if (firstAccountId) {
+        if (openMenuAccountId !== firstAccountId) {
+          setOpenMenuAccountId(firstAccountId);
+        }
+        window.setTimeout(() => {
+          positionAccountMenu(firstAccountId);
+        }, 0);
+      }
+    }
+
+    if (step.beforeEnter.ensureMortgageFields) {
+      const firstAccount = state.accounts[0];
+      if (firstAccount?.type === 'debt' && !firstAccount.amortized) {
+        updateAccount(firstAccount.id, (prev) => ({ ...prev, amortized: true }));
+      }
+    }
+  };
+
+  const resolveTourTarget = async (step: TourStep): Promise<HTMLElement | null> => {
+    for (let attempt = 0; attempt < tourTargetRetryAttempts; attempt += 1) {
+      if (step.target.dataTourId) {
+        const byDataId = document.querySelector<HTMLElement>(`[data-tour-id=\"${step.target.dataTourId}\"]`);
+        if (byDataId) {
+          return byDataId;
+        }
+      }
+
+      if (step.target.ariaLabel) {
+        const byAria = findByAriaLabel(step.target.ariaLabel);
+        if (byAria) {
+          return byAria;
+        }
+      }
+
+      await waitMs(tourTargetRetryDelayMs);
+    }
+
+    return null;
+  };
+
+  useEffect(() => {
+    if (!tourActive) {
+      setTourTargetRect(null);
+      clearTourFocus();
+      return;
+    }
+
+    const step = tourSteps[tourStepIndex];
+    if (!step) {
+      closeTour('completed');
+      return;
+    }
+
+    let canceled = false;
+    const focusStep = async (): Promise<void> => {
+      runTourBeforeEnter(step);
+      await waitMs(tourTargetRetryDelayMs);
+      if (canceled) {
+        return;
+      }
+
+      const target = await resolveTourTarget(step);
+      if (canceled) {
+        return;
+      }
+
+      if (!target) {
+        addTourNotice(`Tour skipped step "${step.title}" because the target field was not found.`);
+        if (tourStepIndex < tourSteps.length - 1) {
+          setTourStepIndex((prev) => prev + 1);
+        } else {
+          closeTour('completed');
+        }
+        return;
+      }
+
+      clearTourFocus();
+      target.classList.add('tour-focus');
+      tourFocusElementRef.current = target;
+      if (typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      }
+      setTourTargetRect(getTargetRect(target));
+    };
+
+    focusStep();
+
+    return () => {
+      canceled = true;
+    };
+  }, [tourActive, tourStepIndex, tourSteps]);
+
+  useEffect(() => {
+    if (!tourActive) {
+      return;
+    }
+
+    const refreshRect = (): void => {
+      const target = tourFocusElementRef.current;
+      if (!target) {
+        return;
+      }
+
+      setTourTargetRect(getTargetRect(target));
+    };
+
+    refreshRect();
+    window.addEventListener('resize', refreshRect);
+    window.addEventListener('scroll', refreshRect, true);
+
+    return () => {
+      window.removeEventListener('resize', refreshRect);
+      window.removeEventListener('scroll', refreshRect, true);
+    };
+  }, [tourActive, menuPosition, menuSize]);
 
   useEffect(() => {
     if (!openMenuAccountId) {
@@ -1545,7 +1917,9 @@ function App() {
     : '';
 
   return (
-    <div className={`min-h-screen ${themeMode === 'light' ? 'theme-light bg-slate-100 text-slate-900' : 'bg-slate-950 text-slate-100'}`}>
+    <div
+      className={`min-h-screen ${themeMode === 'light' ? 'theme-light bg-slate-100 text-slate-900' : 'bg-slate-950 text-slate-100'} ${tourActive ? 'tour-active-root' : ''}`}
+    >
       <div className="mx-auto max-w-[1550px] p-4 md:p-6">
         <header className="mb-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
           <div className="flex items-start justify-between gap-4">
@@ -1555,14 +1929,24 @@ function App() {
                 Monthly simulation with unified cash-flow allocation, debt snowballing, and scheduled events.
               </p>
             </div>
-            <button
-              type="button"
-              aria-label="Toggle Theme"
-              className="rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-1.5 text-sm text-slate-100 hover:bg-slate-800"
-              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-            >
-              {themeMode === 'dark' ? 'Light Mode' : 'Dark Mode'}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="Take Tour"
+                className="rounded-lg border border-cyan-700 bg-cyan-950/30 px-3 py-1.5 text-sm text-cyan-100 hover:bg-cyan-900/40"
+                onClick={openTakeTour}
+              >
+                Take Tour
+              </button>
+              <button
+                type="button"
+                aria-label="Toggle Theme"
+                className="rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-1.5 text-sm text-slate-100 hover:bg-slate-800"
+                onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              >
+                {themeMode === 'dark' ? 'Light Mode' : 'Dark Mode'}
+              </button>
+            </div>
           </div>
         </header>
 
@@ -1588,7 +1972,7 @@ function App() {
 
         <section className="grid gap-5 xl:grid-cols-[2fr_1fr]">
           <div className="space-y-5">
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+            <div className={`min-w-[250px] rounded-2xl border border-slate-800 bg-slate-900/60 p-4 ${currentTourStep?.section === 'balances' ? 'tour-focus' : ''}`}>
               <button
                 type="button"
                 className="mb-3 flex items-center gap-2 text-left"
@@ -1609,6 +1993,7 @@ function App() {
                   </span>
                   <input
                     aria-label="Monthly Income"
+                    data-tour-id="tour-cashflow-monthly-income"
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
                     type="number"
                     step="1"
@@ -1623,6 +2008,7 @@ function App() {
                   </span>
                   <input
                     aria-label="Annual Income Growth %"
+                    data-tour-id="tour-cashflow-income-growth"
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
                     type="number"
                     step="1"
@@ -1639,6 +2025,7 @@ function App() {
                   </span>
                   <input
                     aria-label="Monthly Bills"
+                    data-tour-id="tour-cashflow-monthly-bills"
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
                     type="number"
                     step="1"
@@ -1653,6 +2040,7 @@ function App() {
                   </span>
                   <input
                     aria-label="Tithing %"
+                    data-tour-id="tour-cashflow-tithing"
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
                     type="number"
                     step="1"
@@ -1671,6 +2059,8 @@ function App() {
                   label="Consumables"
                   value={state.consumablesValue}
                   mode={state.consumablesMode}
+                  inputDataTourId="tour-cashflow-consumables-value"
+                  modeDataTourId="tour-cashflow-consumables-mode"
                   onValueChange={(value) =>
                     updateState((prev) => ({
                       ...prev,
@@ -1897,7 +2287,7 @@ function App() {
 
               {!collapsedSections.accounts ? (
               <div id="accounts-section" className="space-y-2 overflow-x-auto">
-                {state.accounts.map((account) => {
+                {state.accounts.map((account, accountIndex) => {
                   const amount = getMonthlyAmount(account);
                   const isDropTarget = dropTargetAccountId === account.id && draggedAccountId !== account.id;
                   const minAmountLabel = 'Min Amount';
@@ -1971,6 +2361,7 @@ function App() {
                           </span>
                           <input
                             aria-label={`Account Name ${account.id}`}
+                            data-tour-id={`tour-account-row-${accountIndex}-name`}
                             className={rowInputClass}
                             value={account.name}
                             onChange={(event) => updateAccount(account.id, (prev) => ({ ...prev, name: event.target.value }))}
@@ -1983,6 +2374,7 @@ function App() {
                           </span>
                           <input
                             aria-label={`Current Balance ${account.id}`}
+                            data-tour-id={`tour-account-row-${accountIndex}-balance`}
                             className={rowInputClass}
                             type="number"
                             step="1"
@@ -1999,6 +2391,7 @@ function App() {
                           </span>
                           <input
                             aria-label={`Annual Rate ${account.id}`}
+                            data-tour-id={`tour-account-row-${accountIndex}-rate`}
                             className={rowInputClass}
                             type="number"
                             step="1"
@@ -2015,6 +2408,7 @@ function App() {
                           </span>
                           <input
                             aria-label={`Monthly Amount ${account.id}`}
+                            data-tour-id={`tour-account-row-${accountIndex}-monthly-amount`}
                             className={rowInputClass}
                             type="number"
                             step="1"
@@ -2031,6 +2425,7 @@ function App() {
                           </span>
                           <input
                             aria-label={`${minAmountLabel} Inline ${account.id}`}
+                            data-tour-id={`tour-account-row-${accountIndex}-min-amount`}
                             className={rowInputClass}
                             type="number"
                             min={0}
@@ -2051,6 +2446,7 @@ function App() {
                         <div className="relative mb-0.5">
                           <button
                             aria-label={`Account Actions ${account.id}`}
+                            data-tour-id={`tour-account-row-${accountIndex}-actions`}
                             type="button"
                             ref={(node) => {
                               menuButtonRefs.current[account.id] = node;
@@ -2068,7 +2464,7 @@ function App() {
                             <div
                               ref={menuRef}
                               style={{ left: menuPosition.left, top: menuPosition.top, width: menuSize.width }}
-                              className="fixed z-50 max-h-[calc(100vh-16px)] overflow-y-auto overscroll-contain rounded-lg border border-slate-700 bg-slate-900 p-3 shadow-xl"
+                              className={`fixed max-h-[calc(100vh-16px)] overflow-y-auto overscroll-contain rounded-lg border border-slate-700 bg-slate-900 p-3 shadow-xl ${tourActive ? 'z-[85]' : 'z-50'}`}
                             >
                             <div className="mb-3 flex items-center justify-between gap-2 border-b border-slate-700 pb-2">
                               <div className="min-w-0 truncate text-sm font-semibold text-slate-100">{account.name || 'Account'}</div>
@@ -2090,6 +2486,7 @@ function App() {
                               </span>
                               <select
                                 aria-label={`Account Type ${account.id}`}
+                                data-tour-id={`tour-account-menu-${accountIndex}-type`}
                                 className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
                                 value={account.type}
                                 onChange={(event) =>
@@ -2109,6 +2506,7 @@ function App() {
                               </span>
                               <select
                                 aria-label={`Compounding ${account.id}`}
+                                data-tour-id={`tour-account-menu-${accountIndex}-compounding`}
                                 className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
                                 value={account.compoundingFrequency}
                                 onChange={(event) =>
@@ -2127,6 +2525,7 @@ function App() {
                               <label className="flex items-center gap-2">
                                 <input
                                   aria-label={`Enabled ${account.id}`}
+                                  data-tour-id={`tour-account-menu-${accountIndex}-enabled`}
                                   type="checkbox"
                                   checked={account.enabled}
                                   onChange={(event) =>
@@ -2143,6 +2542,7 @@ function App() {
                                 <label className="flex items-center gap-2">
                                   <input
                                     aria-label={`Mortgage ${account.id}`}
+                                    data-tour-id={`tour-account-menu-${accountIndex}-mortgage`}
                                     type="checkbox"
                                     checked={Boolean(account.amortized)}
                                     onChange={(event) =>
@@ -2170,6 +2570,7 @@ function App() {
                                   </span>
                                   <input
                                     aria-label={`Amortization Start Date ${account.id}`}
+                                    data-tour-id={`tour-account-menu-${accountIndex}-start-date`}
                                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
                                     type="date"
                                     value={account.amortizedStartDate ?? ''}
@@ -2191,6 +2592,7 @@ function App() {
                                   </span>
                                   <input
                                     aria-label={`Origination Amount ${account.id}`}
+                                    data-tour-id={`tour-account-menu-${accountIndex}-origination`}
                                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
                                     type="number"
                                     min={0}
@@ -2214,6 +2616,7 @@ function App() {
                                   </span>
                                   <input
                                     aria-label={`Term Years ${account.id}`}
+                                    data-tour-id={`tour-account-menu-${accountIndex}-term-years`}
                                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
                                     type="number"
                                     min={1}
@@ -2237,6 +2640,7 @@ function App() {
                                   </span>
                                   <input
                                     aria-label={`Escrow Monthly ${account.id}`}
+                                    data-tour-id={`tour-account-menu-${accountIndex}-escrow`}
                                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
                                     type="number"
                                     min={0}
@@ -2258,6 +2662,7 @@ function App() {
                                 <label className="flex items-center gap-2">
                                   <input
                                     aria-label={`Snowball ${account.id}`}
+                                    data-tour-id={`tour-account-menu-${accountIndex}-snowball`}
                                     type="checkbox"
                                     checked={account.snowballEnabled}
                                     onChange={(event) =>
@@ -2325,6 +2730,7 @@ function App() {
                                   </span>
                                   <input
                                     aria-label={`Amortization Start Date ${account.id}`}
+                                    data-tour-id={`tour-account-menu-${accountIndex}-start-date`}
                                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
                                     type="date"
                                     value={account.amortizedStartDate ?? ''}
@@ -2346,6 +2752,7 @@ function App() {
                                   </span>
                                   <input
                                     aria-label={`Origination Amount ${account.id}`}
+                                    data-tour-id={`tour-account-menu-${accountIndex}-origination`}
                                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
                                     type="number"
                                     min={0}
@@ -2369,6 +2776,7 @@ function App() {
                                   </span>
                                   <input
                                     aria-label={`Term Years ${account.id}`}
+                                    data-tour-id={`tour-account-menu-${accountIndex}-term-years`}
                                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
                                     type="number"
                                     min={1}
@@ -2392,6 +2800,7 @@ function App() {
                                   </span>
                                   <input
                                     aria-label={`Escrow Monthly ${account.id}`}
+                                    data-tour-id={`tour-account-menu-${accountIndex}-escrow`}
                                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
                                     type="number"
                                     min={0}
@@ -2451,13 +2860,14 @@ function App() {
                 <p className="text-sm text-slate-400">No events configured.</p>
               ) : (
                 <div id="events-section" className="space-y-3">
-                  {state.events.map((eventItem) => (
+                  {state.events.map((eventItem, eventIndex) => (
                     <div key={eventItem.id} className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
                       <div className="grid gap-3 md:grid-cols-4">
                         <label className="text-xs uppercase tracking-wide text-slate-400">
                           Name
                           <input
                             aria-label={`Event Name ${eventItem.id}`}
+                            data-tour-id={`tour-event-row-${eventIndex}-name`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                             value={eventItem.name}
                             onChange={(event) => updateEvent(eventItem.id, (prev) => ({ ...prev, name: event.target.value }))}
@@ -2470,6 +2880,7 @@ function App() {
                           </span>
                           <select
                             aria-label={`Target Account ${eventItem.id}`}
+                            data-tour-id={`tour-event-row-${eventIndex}-target`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                             value={eventItem.targetAccountId}
                             onChange={(event) =>
@@ -2490,6 +2901,7 @@ function App() {
                           </span>
                           <select
                             aria-label={`Kind ${eventItem.id}`}
+                            data-tour-id={`tour-event-row-${eventIndex}-kind`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                             value={eventItem.kind}
                             onChange={(event) =>
@@ -2507,6 +2919,7 @@ function App() {
                           </span>
                           <input
                             aria-label={`Amount ${eventItem.id}`}
+                            data-tour-id={`tour-event-row-${eventIndex}-amount`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                             type="number"
                             step="1"
@@ -2521,6 +2934,7 @@ function App() {
                           </span>
                           <select
                             aria-label={`Frequency ${eventItem.id}`}
+                            data-tour-id={`tour-event-row-${eventIndex}-frequency`}
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                             value={eventItem.frequency}
                             onChange={(event) =>
@@ -2546,6 +2960,7 @@ function App() {
                             </span>
                             <input
                               aria-label={`Month Of Year ${eventItem.id}`}
+                              data-tour-id={`tour-event-row-${eventIndex}-month-of-year`}
                               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                               type="number"
                               step="1"
@@ -2569,6 +2984,7 @@ function App() {
                             </span>
                             <input
                               aria-label={`Occurs After ${eventItem.id}`}
+                              data-tour-id={`tour-event-row-${eventIndex}-occurs-after`}
                               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                               type="number"
                               step="1"
@@ -2597,6 +3013,7 @@ function App() {
                             </span>
                             <input
                               aria-label={`Start After ${eventItem.id}`}
+                              data-tour-id={`tour-event-row-${eventIndex}-start-after`}
                               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                               type="number"
                               step="1"
@@ -2626,6 +3043,7 @@ function App() {
                             </span>
                             <input
                               aria-label={`Duration ${eventItem.id}`}
+                              data-tour-id={`tour-event-row-${eventIndex}-duration`}
                               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                               type="number"
                               step="1"
@@ -2679,14 +3097,6 @@ function App() {
                       <option value="quarterly">Quarterly</option>
                       <option value="annual">Annual</option>
                     </select>
-                  </label>
-                  <label className="mb-1 flex items-center gap-2 text-xs uppercase tracking-wide text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={showSnowballDebug}
-                      onChange={(event) => setShowSnowballDebug(event.target.checked)}
-                    />
-                    Show Snowball Debug
                   </label>
                 </div>
               </div>
@@ -2761,58 +3171,6 @@ function App() {
                 </table>
               </div>
 
-              {showSnowballDebug ? (
-                <div className="mt-4 overflow-x-auto rounded-xl border border-cyan-800/60 bg-cyan-950/10">
-                  <div className="border-b border-cyan-800/60 px-3 py-2 text-xs uppercase tracking-wide text-cyan-200">
-                    Snowball Debug (Monthly)
-                  </div>
-                  <table className="min-w-full divide-y divide-cyan-900/40 text-xs">
-                    <thead className="bg-cyan-950/20 text-left uppercase tracking-wide text-cyan-100">
-                      <tr>
-                        <th className="px-3 py-2">Month</th>
-                        <th className="px-3 py-2">Pool Target</th>
-                        <th className="px-3 py-2">Pool Allocated</th>
-                        <th className="px-3 py-2">Pool Remaining</th>
-                        <th className="px-3 py-2">Mortgage Reserve</th>
-                        <th className="px-3 py-2">Mortgage Extra</th>
-                        <th className="px-3 py-2">Account Allocations</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-cyan-900/30">
-                      {projection.snowballDebug.map((snapshot) => {
-                        const allocationSummary = snowballDebugAccountIds
-                          .map((accountId) => {
-                            const accountName = accountNameById[accountId] ?? accountId;
-                            const funded = snapshot.allocationsByAccountId[accountId] ?? 0;
-                            const target = snapshot.targetsByAccountId[accountId] ?? 0;
-                            return `${accountName}: ${formatCurrency(funded)} / ${formatCurrency(target)}`;
-                          })
-                          .join(' | ');
-
-                        return (
-                          <tr key={`snowball-debug-${snapshot.monthIndex}`}>
-                            <td className="px-3 py-2 text-cyan-100">{snapshot.dateLabel}</td>
-                            <td className="px-3 py-2">{formatCurrency(snapshot.desiredPool)}</td>
-                            <td className="px-3 py-2">{formatCurrency(snapshot.allocatedPool)}</td>
-                            <td className="px-3 py-2">{formatCurrency(snapshot.remainingPool)}</td>
-                            <td className="px-3 py-2">{formatCurrency(snapshot.mortgageReserved)}</td>
-                            <td className="px-3 py-2">{formatCurrency(snapshot.mortgageExtra)}</td>
-                            <td className="px-3 py-2 text-cyan-100">{allocationSummary || 'No snowball accounts'}</td>
-                          </tr>
-                        );
-                      })}
-                      {projection.snowballDebug.length === 0 ? (
-                        <tr>
-                          <td className="px-3 py-4 text-cyan-200" colSpan={7}>
-                            No snowball debug rows available.
-                          </td>
-                        </tr>
-                      ) : null}
-                    </tbody>
-                  </table>
-                </div>
-              ) : null}
-
               <div className="mt-3 grid gap-3 md:grid-cols-3">
                 <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
                   <div className="text-xs uppercase tracking-wide text-slate-400">Average {periodLabel} Interest</div>
@@ -2884,7 +3242,7 @@ function App() {
               </div>
               <p className="mb-3 text-xs text-slate-400">Click one balance to view detailed monthly table/metrics below.</p>
               <div className="space-y-2">
-                {endBalances.map((item) => {
+                {endBalances.map((item, balanceIndex) => {
                   const active = item.accountId === selectedAccountId;
                   const typeClass = accountTypeBadgeClass[item.accountType];
                   const endBalanceClass = signedValueClass(item.endBalance, item.accountType === 'debt');
@@ -2895,6 +3253,7 @@ function App() {
                       key={item.accountId}
                       type="button"
                       aria-label={`Balance ${item.accountName}`}
+                      data-tour-id={`tour-balance-card-${balanceIndex}`}
                       aria-pressed={active}
                       className={`w-full rounded-xl border p-3 text-left transition ${
                         active
@@ -2931,6 +3290,90 @@ function App() {
 
           </aside>
         </section>
+
+        {showTermsModal ? (
+          <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-2xl rounded-2xl border border-cyan-800 bg-slate-900 p-6 shadow-2xl">
+              <h2 className="text-xl font-semibold text-cyan-100">Before You Use This Planner</h2>
+              <p className="mt-2 text-sm text-slate-200">
+                This app helps you model scenarios, but it does not replace your loan paperwork, lender terms, or professional advice.
+              </p>
+              <ul className="mt-4 list-disc space-y-2 pl-5 text-sm text-slate-200">
+                <li>This tool is for planning and education only.</li>
+                <li>Rates, loan rules, reimbursement programs, and account terms can change over time.</li>
+                <li>You are responsible for verifying all balances, payment terms, and assumptions with your providers.</li>
+                <li>Use your own judgment before making financial decisions.</li>
+                <li>By continuing, you agree the app cannot be held liable for outcomes from your inputs or decisions.</li>
+              </ul>
+              <div className="mt-5 flex justify-end">
+                <button
+                  type="button"
+                  className="rounded-lg border border-cyan-700 bg-cyan-900/30 px-4 py-2 text-sm text-cyan-100 hover:bg-cyan-900/50"
+                  onClick={acceptTermsAndContinue}
+                >
+                  I Understand and Continue
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {tourActive && currentTourStep ? (
+          <>
+            <div className="pointer-events-none fixed inset-0 z-[75] bg-slate-950/45 backdrop-blur-[1px]" />
+            {tourTargetRect ? (
+              <div
+                className="pointer-events-none fixed z-[88] rounded-lg border-2 border-cyan-300 shadow-[0_0_0_9999px_rgba(2,6,23,0.35)]"
+                style={{
+                  top: Math.max(0, tourTargetRect.top - 6),
+                  left: Math.max(0, tourTargetRect.left - 6),
+                  width: Math.max(0, tourTargetRect.width + 12),
+                  height: Math.max(0, tourTargetRect.height + 12),
+                }}
+              />
+            ) : null}
+            <div className="tour-panel fixed inset-x-0 bottom-4 z-[80] flex justify-center px-4">
+              <div className="w-full max-w-3xl rounded-2xl border border-cyan-800 bg-slate-900 p-4 shadow-2xl">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <div className="text-xs uppercase tracking-wide text-cyan-300">Guided Setup</div>
+                    <h3 className="mt-1 text-lg font-semibold text-cyan-100">{currentTourStep.title}</h3>
+                    <p className="mt-1 text-sm text-slate-200">{currentTourStep.description}</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="rounded-lg border border-amber-700 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-950/30"
+                    onClick={skipTour}
+                  >
+                    Skip Tour
+                  </button>
+                </div>
+                <div className="mt-4 flex items-center justify-between gap-3">
+                  <div className="text-xs text-slate-300">
+                    Step {tourStepIndex + 1} of {tourSteps.length}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className="rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                      onClick={goToPreviousTourStep}
+                      disabled={tourStepIndex === 0}
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded-lg border border-cyan-700 px-3 py-1.5 text-sm text-cyan-100 hover:bg-cyan-900/40"
+                      onClick={goToNextTourStep}
+                    >
+                      {tourStepIndex >= tourSteps.length - 1 ? 'Finish' : 'Next'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : null}
 
         {activeInfo ? (
           <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm" onClick={closeInfo}>
@@ -2992,12 +3435,23 @@ interface ValueModeFieldProps {
   label: string;
   value: number;
   mode: ConsumablesMode;
+  inputDataTourId?: string;
+  modeDataTourId?: string;
   onValueChange: (value: number) => void;
   onModeChange: (mode: 'amount' | 'percent_income') => void;
   onInfo: () => void;
 }
 
-function ValueModeField({ label, value, mode, onValueChange, onModeChange, onInfo }: ValueModeFieldProps) {
+function ValueModeField({
+  label,
+  value,
+  mode,
+  inputDataTourId,
+  modeDataTourId,
+  onValueChange,
+  onModeChange,
+  onInfo,
+}: ValueModeFieldProps) {
   const isPercent = mode === 'percent_income';
   const inputId = `${label.toLowerCase().replace(/\s+/g, '-')}-value-input`;
 
@@ -3011,6 +3465,7 @@ function ValueModeField({ label, value, mode, onValueChange, onModeChange, onInf
           <input
             id={inputId}
             aria-label={label}
+            data-tour-id={inputDataTourId}
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
             type="number"
             step="1"
@@ -3018,7 +3473,7 @@ function ValueModeField({ label, value, mode, onValueChange, onModeChange, onInf
             onChange={(event) => onValueChange(toNumber(event.target.value))}
           />
           <div className="flex items-center gap-2">
-            <div className="inline-flex overflow-hidden rounded-lg border border-slate-700">
+            <div data-tour-id={modeDataTourId} className="inline-flex overflow-hidden rounded-lg border border-slate-700">
               <button
                 type="button"
                 aria-label={`${label} Dollars`}

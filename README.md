@@ -13,10 +13,12 @@ The app runs a monthly simulation over a selected horizon (default 5 years) and 
   - interest delta
   - contribution/payment delta
   - scheduled event delta
-  - end balance
-  - end real balance
+- end balance
+- end real balance
 
 This is a planning tool, not tax/legal/investment advice.
+
+On first launch for new users, the app now requires accepting a plain-language terms notice, then starts a guided setup tour.
 
 ## Core Features
 
@@ -35,6 +37,10 @@ This is a planning tool, not tax/legal/investment advice.
 - Scheduled events (`monthly`, `yearly`, `one_time`) for reimbursements/lump sums.
 - End-balance cards that filter the detailed monthly table.
 - Mortgage-selected account table adds `Interest Paid` and `Principal Paid` columns.
+- First-run onboarding:
+  - mandatory terms acceptance modal for new users
+  - guided spotlight tour with Next/Back, Skip, and step counter
+  - `Take Tour` button in header to relaunch anytime
 
 ## Quick Start
 
@@ -80,6 +86,21 @@ The cards then show projection-derived usage:
 - Mortgage reserve/cash-out amount
 - Asset/bucket contribution total
 - Dynamic pool allocated to debt snowball
+
+### Onboarding and Tour
+
+- New users see a mandatory terms agreement before using the planner.
+- After acceptance, a guided tour starts automatically.
+- During tour mode:
+  - only the highlighted field and tour controls are interactive
+  - the rest of the UI is dimmed/blurred
+  - you can type directly into highlighted inputs before moving to next step
+- Tour controls:
+  - `Back`
+  - `Next` / `Finish`
+  - `Skip Tour`
+- Step counter appears at the bottom of the tour panel.
+- `Take Tour` in the top-right header relaunches the walkthrough any time.
 
 ### 2) Configure Accounts
 

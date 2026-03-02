@@ -35,6 +35,10 @@ The planner currently supports:
 - Snowballing logic uses a capped leftover pool (initial affordability cap) and processes debt accounts in list order.
 - Scheduled events (monthly/yearly/one-time) with account-level credit/debit effects.
 - Warning deduplication and debt-zero warning noise reduction.
+- First-run onboarding workflow:
+  - mandatory terms modal for new users
+  - guided setup tour with spotlight/focus lock
+  - header `Take Tour` relaunch button
 - Hybrid optimizer workflow:
   - phase 1 surrogate search with aggregated growth pool
   - phase 2 split-back + full-model refinement
@@ -121,6 +125,9 @@ The planner currently supports:
 - Keep `annualInflationRatePct` on state type/storage payload unless a versioned migration is explicitly introduced.
 - Keep `optimizerSettings` persisted and normalized with safe defaults.
 - Keep `optimizerMinPaymentMonthly` optional on accounts and normalize to `>= 0` or `undefined`.
+- Keep onboarding metadata in separate localStorage key:
+  - `wealth-trajectory-planner:onboarding:v1`
+- Keep onboarding metadata out of planner export/import payloads.
 - When adding account fields, provide defaults in:
   - `defaults.ts`
   - `storage.ts` normalization
@@ -176,11 +183,18 @@ After coding:
 - Drag handle should be visually minimal (no handle border).
 - Persistence controls belong at the bottom of the page.
 - Warnings should be concise and deduplicated, not spammed per month.
+- Guided tour should:
+  - auto-open required sections/menu targets
+  - allow editing highlighted controls
+  - lock pointer interaction to highlighted target + tour panel
+  - auto-create one starter event row if event-targeted steps need it
 
 ## File Map
 
 - `src/App.tsx`: main UI and interaction orchestration
 - `src/data/optimizer-phrases.json`: editable phrase list used by optimizer modal
+- `src/onboarding/storage.ts`: onboarding localStorage state + terms/tour gating helpers
+- `src/onboarding/tour.ts`: guided tour step catalog and metadata
 - `src/planner/types.ts`: domain types/interfaces
 - `src/planner/projection.ts`: simulation engine
 - `src/planner/storage.ts`: load/save/import/export + normalization

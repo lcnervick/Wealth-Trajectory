@@ -144,3 +144,24 @@ select {
 .theme-light .info-button:hover {
   background-color: #f1f5f9 !important;
 }
+
+.tour-active-root * {
+  pointer-events: none !important;
+}
+
+.tour-active-root .tour-focus,
+.tour-active-root .tour-focus *,
+.tour-active-root .tour-panel,
+.tour-active-root .tour-panel * {
+  pointer-events: auto !important;
+}
+
+.tour-focus {
+  z-index: 78 !important;
+  opacity: 1 !important;
+  filter: none !important;
+}
+
+.tour-focus:not(.fixed) {
+  position: relative;
+}
