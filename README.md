@@ -31,7 +31,7 @@ This is a planning tool, not tax/legal/investment advice.
 - Unified monthly amount field (mapped to payment for debts, contribution for non-debts).
 - Leftover-pool-driven snowballing for selected debt accounts.
 - Account row reordering (drag handle + move up/down actions).
-- Hybrid deep optimizer preview (`Debt Priority 0..100`) with apply + single-snapshot undo.
+- Hybrid deep optimizer preview (`Optimization Level 0..100`) with apply + single-snapshot undo.
 - Scheduled events (`monthly`, `yearly`, `one_time`) for reimbursements/lump sums.
 - End-balance cards that filter the detailed monthly table.
 - Mortgage-selected account table adds `Interest Paid` and `Principal Paid` columns.
@@ -109,7 +109,7 @@ Open the vertical kebab menu for:
 Use the Accounts header controls for:
 
 - `Optimize`: runs a deep hybrid search and opens a slider preview.
-- `Apply`: commits selected candidate order/snowball/monthly amount settings.
+- `Apply`: commits selected candidate monthly amount settings.
 - `Undo`: restores the most recent pre-apply snapshot.
 
 Optimizer details:
@@ -117,8 +117,12 @@ Optimizer details:
 - Slider = `Optimization Level` where:
   - `0` = lowest end-net-worth candidate found
   - `100` = highest end-net-worth candidate found
+- Optimizer keeps debt order exactly as listed and optimizes monthly amounts only.
+- Non-debt optimization focuses on contribution splits/percentages across asset and bucket accounts.
+- Optimized monthly amounts are rebalanced to the post-mortgage leftover pool so previews avoid unrealistic target values.
+- Optimizer enforces non-zero allocation to each enabled non-mortgage account when pool size allows it.
 - The optimizer builds 25 candidate points, then orders them by end net worth for the slider.
-- While sliding, account rows update live so you can inspect monthly amounts, ordering, and settings before applying.
+- While sliding, account rows update live so you can inspect monthly amounts/settings before applying.
 - `Cancel` restores the exact pre-optimize snapshot.
 - Ranking objective = highest time-weighted net worth (earlier gains are weighted higher).
 - Additional metrics include debt/asset end totals, two simple 1-10 scores, and debt-free month.
@@ -130,6 +134,7 @@ Optimizer details:
   - during optimization (floor constraint)
   - real projection uses configured monthly amounts + snowball pool math only
   - Set this inline on the account row.
+- For amortized debts, optimizer floor is escrow-aware so escrow cash flow remains included in leftover math.
 - Optimizer amount moves use `$50` steps to keep runtime practical.
 - During optimize, the UI shows a modal overlay with:
   - a fixed 7.5-second countdown status bar

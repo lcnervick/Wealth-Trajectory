@@ -75,6 +75,15 @@ const accountMinAmount = (account: Account): number =>
       account.type === 'debt' ? Math.max(0, account.monthlyPayment) : Math.max(0, account.monthlyContribution),
     ),
   );
+const debtOptimizerFloor = (account: Account): number => {
+  const baseFloor = accountMinAmount(account);
+  if (account.type !== 'debt') {
+    return baseFloor;
+  }
+
+  const escrowFloor = account.amortized ? Math.max(0, account.escrowMonthly ?? 0) : 0;
+  return Math.max(baseFloor, escrowFloor);
+};
 
 const annualPctToMonthlyRate = (annualPct: number): number => Math.pow(1 + annualPct / 100, 1 / 12) - 1;
 const monthlyRateToAnnualPct = (monthlyRate: number): number => (Math.pow(1 + monthlyRate, 12) - 1) * 100;
@@ -108,7 +117,7 @@ const compareAccountSort = (a: Account, b: Account): number => {
 const getOptimizerSettings = (state: PlannerState): OptimizerSettings => ({
   ...DEFAULT_OPTIMIZER_SETTINGS,
   ...(state.optimizerSettings ?? {}),
-  amountStep: Math.max(50, Math.round(finiteOr(state.optimizerSettings?.amountStep, DEFAULT_OPTIMIZER_SETTINGS.amountStep))),
+  amountStep: Math.max(25, Math.round(finiteOr(state.optimizerSettings?.amountStep, DEFAULT_OPTIMIZER_SETTINGS.amountStep))),
   runtimeBudgetMs: Math.max(
     500,
     Math.round(finiteOr(state.optimizerSettings?.runtimeBudgetMs, DEFAULT_OPTIMIZER_SETTINGS.runtimeBudgetMs)),
@@ -133,8 +142,15 @@ const normalizeWeights = (weights: number[]): number[] => {
   return positive.map((value) => value / sum);
 };
 
-const buildBaselineGrowthWeights = (growthAccounts: Account[]): number[] =>
-  normalizeWeights(growthAccounts.map((account) => Math.max(0, account.annualRatePct) + 1));
+const buildBaselineGrowthWeights = (growthAccounts: Account[]): number[] => {
+  const contributionWeights = growthAccounts.map((account) => Math.max(0, account.monthlyContribution));
+  const contributionTotal = contributionWeights.reduce((sum, value) => sum + value, 0);
+  if (contributionTotal > 0) {
+    return normalizeWeights(contributionWeights);
+  }
+
+  return normalizeWeights(growthAccounts.map((account) => Math.max(0, account.annualRatePct) + 1));
+};
 
 export const aggregateGrowthPoolEvents = (
   events: ScheduledEvent[],
@@ -181,27 +197,16 @@ export const buildGrowthPoolSurrogate = (growthAccounts: Account[]): GrowthPoolS
 
 const buildDebtFloors = (debtAccounts: Account[]): Record<string, number> =>
   Object.fromEntries(
-    debtAccounts.map((account) => [account.id, accountMinAmount(account)]),
+    debtAccounts.map((account) => [account.id, debtOptimizerFloor(account)]),
   );
 
-const interleavePriority = (debts: Account[], priority: number): string[] => {
-  const clamped = clamp(Math.round(priority), 0, 100);
-  const ids = debts.map((account) => account.id);
+export const orderDebtIdsByPriority = (debts: Account[], _priority: number): string[] =>
+  debts.map((account) => account.id);
 
-  if (clamped === 100) {
-    return [...ids, GROWTH_POOL_ID];
-  }
-
-  if (clamped === 0) {
-    return [GROWTH_POOL_ID, ...ids];
-  }
-
-  // Mid priorities decide growth pool position among debts.
-  const growthPosition = Math.round((100 - clamped) / 100 * debts.length);
-  const ordered = [...ids];
-  ordered.splice(clamp(growthPosition, 0, ordered.length), 0, GROWTH_POOL_ID);
-  return ordered;
-};
+const buildOrderForPriority = (debts: Account[], priority: number): string[] => [
+  ...orderDebtIdsByPriority(debts, priority),
+  GROWTH_POOL_ID,
+];
 
 const serializeGenome = (genome: OptimizeGenome): string =>
   JSON.stringify({
@@ -210,8 +215,6 @@ const serializeGenome = (genome: OptimizeGenome): string =>
     snowballEnabledById: genome.snowballEnabledById,
     monthlyAmountById: genome.monthlyAmountById,
   });
-
-const accountById = (accounts: Account[]): Map<string, Account> => new Map(accounts.map((account) => [account.id, account]));
 
 const hasNegativeResidualMonth = (result: ProjectionResult): boolean =>
   result.cashFlow.some((row) => row.residualBeforeDynamic < 0);
@@ -291,6 +294,21 @@ const compareCandidates = (a: OptimizeCandidate, b: OptimizeCandidate): number =
 
 const randomChoice = <T>(items: T[]): T => items[Math.floor(Math.random() * items.length)];
 
+const monthOneConsumables = (state: PlannerState): number =>
+  state.consumablesMode === 'amount'
+    ? state.consumablesValue
+    : state.incomeMonthly * (state.consumablesValue / 100);
+
+const monthOneTithing = (state: PlannerState): number => state.incomeMonthly * (state.tithingPct / 100);
+
+export const computeOptimizerSplitPoolBudget = (state: PlannerState, accounts: Account[]): number => {
+  const baseLeftover = state.incomeMonthly - monthOneConsumables(state) - state.billsMonthly - monthOneTithing(state);
+  const mortgageCashOut = accounts
+    .filter((account) => account.enabled && account.type === 'debt' && account.amortized)
+    .reduce((sum, account) => sum + Math.max(0, account.monthlyPayment), 0);
+  return Math.max(0, baseLeftover - mortgageCashOut);
+};
+
 const buildSeedPriorities = (points: number): number[] => {
   if (points <= 1) {
     return [50];
@@ -338,32 +356,18 @@ const buildSurrogateState = (
   growthPool: GrowthPoolSurrogate,
   genome: OptimizeGenome,
 ): PlannerState => {
-  const debtById = accountById(debts);
   const growthPoolAccount = growthPool.account;
-  const orderedAccounts: Account[] = [];
-
-  for (const id of genome.order) {
-    if (id === GROWTH_POOL_ID) {
-      orderedAccounts.push({
-        ...growthPoolAccount,
-        monthlyContribution: genome.monthlyAmountById[GROWTH_POOL_ID] ?? growthPoolAccount.monthlyContribution,
-        snowballEnabled: false,
-      });
-      continue;
-    }
-
-    const debt = debtById.get(id);
-    if (!debt) {
-      continue;
-    }
-
-    orderedAccounts.push({
-      ...debt,
-      monthlyPayment: genome.monthlyAmountById[id] ?? debt.monthlyPayment,
-      monthlyContribution: 0,
-      snowballEnabled: debt.snowballEnabled,
-    });
-  }
+  const orderedAccounts: Account[] = debts.map((debt) => ({
+    ...debt,
+    monthlyPayment: genome.monthlyAmountById[debt.id] ?? debt.monthlyPayment,
+    monthlyContribution: 0,
+    snowballEnabled: debt.snowballEnabled,
+  }));
+  orderedAccounts.push({
+    ...growthPoolAccount,
+    monthlyContribution: genome.monthlyAmountById[GROWTH_POOL_ID] ?? growthPoolAccount.monthlyContribution,
+    snowballEnabled: false,
+  });
 
   const growthIds = new Set(growthPool.sourceGrowthAccounts.map((account) => account.id));
   const surrogateEvents = [
@@ -403,7 +407,7 @@ const makeSeedGenome = (
   floors: Record<string, number>,
   step: number,
 ): OptimizeGenome => {
-  const order = interleavePriority(debts, priority);
+  const order = buildOrderForPriority(debts, priority);
   const monthlyAmountById: Record<string, number> = {
     [GROWTH_POOL_ID]: roundToStep(Math.max(floors[GROWTH_POOL_ID] ?? 0, growthPool.account.monthlyContribution), step),
   };
@@ -432,12 +436,13 @@ const mutateGenome = (
 ): OptimizeGenome => {
   const next = clone(genome);
   const mutationCount = Math.max(1, Math.floor(Math.random() * 4));
+  const adjustableIds = [...debtIds, GROWTH_POOL_ID];
 
   for (let i = 0; i < mutationCount; i += 1) {
-    const mutationType = randomChoice(['amount', 'order', 'transfer'] as const);
+    const mutationType = randomChoice(['amount', 'transfer'] as const);
 
     if (mutationType === 'amount') {
-      const id = randomChoice([...debtIds, GROWTH_POOL_ID]);
+      const id = randomChoice(adjustableIds);
       const direction = Math.random() > 0.5 ? 1 : -1;
       const magnitude = (Math.floor(Math.random() * 5) + 1) * step;
       const floor = floors[id] ?? 0;
@@ -446,21 +451,16 @@ const mutateGenome = (
       continue;
     }
 
-    if (mutationType === 'order' && next.order.length > 1) {
-      const a = Math.floor(Math.random() * next.order.length);
-      let b = Math.floor(Math.random() * next.order.length);
-      if (a === b) {
-        b = (b + 1) % next.order.length;
-      }
-      const tmp = next.order[a];
-      next.order[a] = next.order[b];
-      next.order[b] = tmp;
-      continue;
-    }
-
     if (mutationType === 'transfer') {
-      const from = randomChoice([...debtIds, GROWTH_POOL_ID]);
-      const to = randomChoice([...debtIds, GROWTH_POOL_ID].filter((id) => id !== from));
+      if (adjustableIds.length < 2) {
+        continue;
+      }
+      const from = randomChoice(adjustableIds);
+      const toChoices = adjustableIds.filter((id) => id !== from);
+      if (toChoices.length === 0) {
+        continue;
+      }
+      const to = randomChoice(toChoices);
       const available = next.monthlyAmountById[from] ?? 0;
       const floor = floors[from] ?? 0;
       const maxTransfer = Math.max(0, available - floor);
@@ -479,9 +479,6 @@ const mutateGenome = (
 
 const crossoverGenome = (a: OptimizeGenome, b: OptimizeGenome, debtIds: string[]): OptimizeGenome => {
   const child = clone(a);
-  const cut = Math.floor(Math.random() * child.order.length);
-  const tail = b.order.filter((id) => !child.order.slice(0, cut).includes(id));
-  child.order = [...child.order.slice(0, cut), ...tail];
   child.seedPriority = Math.round((a.seedPriority + b.seedPriority) / 2);
 
   for (const id of [...debtIds, GROWTH_POOL_ID]) {
@@ -502,6 +499,7 @@ const buildSurrogateCandidates = (
   const floors = buildDebtFloors(debts);
   floors[GROWTH_POOL_ID] = growthPool.sourceGrowthAccounts.reduce((sum, account) => sum + accountMinAmount(account), 0);
   const step = settings.amountStep;
+  const adjustableDebtIds = debts.filter((account) => !account.amortized).map((account) => account.id);
   const phaseBudgetMs = Math.round(settings.runtimeBudgetMs * PHASE_ONE_BUDGET_RATIO);
   const startedAt = Date.now();
   const seeds: OptimizeGenome[] = [];
@@ -513,7 +511,7 @@ const buildSurrogateCandidates = (
 
   while (seeds.length < SURROGATE_SEED_TARGET) {
     const base = randomChoice(seeds);
-    seeds.push(mutateGenome(base, debts.map((account) => account.id), floors, step));
+    seeds.push(mutateGenome(base, adjustableDebtIds, floors, step));
   }
 
   const seen = new Set<string>();
@@ -545,9 +543,9 @@ const buildSurrogateCandidates = (
       const parentA = randomChoice(elites).genome;
       if (Math.random() < 0.35 && elites.length > 1) {
         const parentB = randomChoice(elites).genome;
-        children.push(crossoverGenome(parentA, parentB, debts.map((account) => account.id)));
+        children.push(crossoverGenome(parentA, parentB, adjustableDebtIds));
       } else {
-        children.push(mutateGenome(parentA, debts.map((account) => account.id), floors, step));
+        children.push(mutateGenome(parentA, adjustableDebtIds, floors, step));
       }
     }
 
@@ -596,34 +594,82 @@ const splitGrowthContribution = (
   return reconcileRoundedAmounts(raw, totalGrowthContribution, step);
 };
 
-const mergeEnabledBackIntoOriginalSlots = (originalAccounts: Account[], reorderedEnabled: Account[]): Account[] => {
-  let enabledIndex = 0;
+const rebalanceOptimizedPoolAcrossAccounts = (
+  state: PlannerState,
+  accounts: Account[],
+  step: number,
+): Account[] => {
+  const poolBudget = computeOptimizerSplitPoolBudget(state, accounts);
+  const splitTargets = accounts.filter(
+    (account) => account.enabled && !(account.type === 'debt' && account.amortized),
+  );
 
-  return originalAccounts.map((account) => {
-    if (!account.enabled) {
+  if (splitTargets.length === 0) {
+    return accounts;
+  }
+
+  const minimumShares = splitTargets.map((account) =>
+    account.type === 'debt'
+      ? Math.max(debtOptimizerFloor(account), Math.min(step, poolBudget))
+      : Math.max(accountMinAmount(account), Math.min(step, poolBudget)),
+  );
+  const minTotal = minimumShares.reduce((sum, value) => sum + value, 0);
+  const referenceWeights = normalizeWeights(
+    splitTargets.map((account) =>
+      account.type === 'debt' ? Math.max(0, account.monthlyPayment) : Math.max(0, account.monthlyContribution),
+    ),
+  );
+
+  let rawAllocations: number[];
+  if (poolBudget <= 0) {
+    rawAllocations = splitTargets.map(() => 0);
+  } else if (minTotal >= poolBudget) {
+    rawAllocations = normalizeWeights(minimumShares).map((weight) => poolBudget * weight);
+  } else {
+    const remainder = poolBudget - minTotal;
+    rawAllocations = minimumShares.map((floorValue, index) => floorValue + remainder * (referenceWeights[index] ?? 0));
+  }
+
+  const rounded = reconcileRoundedAmounts(rawAllocations, poolBudget, step);
+  if (poolBudget >= step * splitTargets.length) {
+    for (let i = 0; i < rounded.length; i += 1) {
+      if (rounded[i] > 0) {
+        continue;
+      }
+
+      const donorIndex = rounded.findIndex((value) => value >= step * 2);
+      if (donorIndex < 0) {
+        break;
+      }
+
+      rounded[donorIndex] -= step;
+      rounded[i] += step;
+    }
+  }
+
+  const allocationById = new Map(splitTargets.map((account, index) => [account.id, Math.max(0, rounded[index] ?? 0)]));
+
+  return accounts.map((account) => {
+    const allocation = allocationById.get(account.id);
+    if (allocation === undefined) {
       return account;
     }
 
-    const replacement = reorderedEnabled[enabledIndex];
-    enabledIndex += 1;
-    return replacement ?? account;
-  });
-};
-
-const buildExpandedEnabledOrder = (
-  genomeOrder: string[],
-  growthAccounts: Account[],
-): string[] => {
-  const growthIds = growthAccounts.map((account) => account.id);
-  const expanded: string[] = [];
-  for (const id of genomeOrder) {
-    if (id === GROWTH_POOL_ID) {
-      expanded.push(...growthIds);
-      continue;
+    if (account.type === 'debt') {
+      return {
+        ...account,
+        monthlyPayment: allocation,
+        monthlyContribution: 0,
+      };
     }
-    expanded.push(id);
-  }
-  return expanded;
+
+    return {
+      ...account,
+      monthlyContribution: allocation,
+      monthlyPayment: 0,
+      snowballEnabled: false,
+    };
+  });
 };
 
 const buildFullAccountsFromGenome = (
@@ -632,40 +678,31 @@ const buildFullAccountsFromGenome = (
   growthPool: GrowthPoolSurrogate,
   split: SplitResult,
 ): Account[] => {
-  const enabledAccounts = state.accounts.filter((account) => account.enabled);
-  const accountMap = accountById(enabledAccounts);
   const growthAccounts = growthPool.sourceGrowthAccounts;
   const growthAmountById = new Map<string, number>(
     growthAccounts.map((account, index) => [account.id, split.amounts[index] ?? 0]),
   );
-  const expandedOrder = buildExpandedEnabledOrder(genome.order, growthAccounts);
-  const orderedEnabled: Account[] = [];
-
-  for (const id of expandedOrder) {
-    const base = accountMap.get(id);
-    if (!base) {
-      continue;
+  return state.accounts.map((account) => {
+    if (!account.enabled) {
+      return account;
     }
 
-    if (base.type === 'debt') {
-      orderedEnabled.push({
-        ...base,
+    if (account.type === 'debt') {
+      return {
+        ...account,
         monthlyContribution: 0,
-        monthlyPayment: genome.monthlyAmountById[id] ?? base.monthlyPayment,
-        snowballEnabled: base.snowballEnabled,
-      });
-      continue;
+        monthlyPayment: genome.monthlyAmountById[account.id] ?? account.monthlyPayment,
+        snowballEnabled: account.snowballEnabled,
+      };
     }
 
-    orderedEnabled.push({
-      ...base,
+    return {
+      ...account,
       monthlyPayment: 0,
-      monthlyContribution: growthAmountById.get(id) ?? base.monthlyContribution,
+      monthlyContribution: growthAmountById.get(account.id) ?? account.monthlyContribution,
       snowballEnabled: false,
-    });
-  }
-
-  return mergeEnabledBackIntoOriginalSlots(state.accounts, orderedEnabled);
+    };
+  });
 };
 
 const evaluateFullAccounts = (state: PlannerState, accounts: Account[]): OptimizeMetrics | null => {
@@ -751,7 +788,9 @@ const refineSplitPercentages = (
 
 const buildAccountFloorsForState = (state: PlannerState): Record<string, number> =>
   Object.fromEntries(
-    state.accounts.filter((account) => account.enabled).map((account) => [account.id, accountMinAmount(account)]),
+    state.accounts
+      .filter((account) => account.enabled)
+      .map((account) => [account.id, account.type === 'debt' ? debtOptimizerFloor(account) : accountMinAmount(account)]),
   );
 
 const refineFullCandidateLocally = (
@@ -784,6 +823,9 @@ const refineFullCandidateLocally = (
       for (const direction of directions) {
         const trialAccounts = clone(currentAccounts);
         const trial = trialAccounts[i];
+        if (trial.type === 'debt' && trial.amortized) {
+          continue;
+        }
         if (trial.type === 'debt') {
           const floor = floors[trial.id] ?? 0;
           trial.monthlyPayment = roundToStep(Math.max(floor, trial.monthlyPayment + direction * step), step);
@@ -804,32 +846,6 @@ const refineFullCandidateLocally = (
           currentMetrics = trialMetrics;
           improved = true;
         }
-      }
-    }
-
-    for (let i = 0; i < currentAccounts.length - 1; i += 1) {
-      if (Date.now() > deadlineMs) {
-        break;
-      }
-
-      const a = currentAccounts[i];
-      const b = currentAccounts[i + 1];
-      if (!a.enabled || !b.enabled) {
-        continue;
-      }
-
-      const trialAccounts = clone(currentAccounts);
-      const temp = trialAccounts[i];
-      trialAccounts[i] = trialAccounts[i + 1];
-      trialAccounts[i + 1] = temp;
-      const trialMetrics = evaluateFullAccounts(state, trialAccounts);
-      if (!trialMetrics) {
-        continue;
-      }
-      if (compareMetrics(trialMetrics, currentMetrics) < 0) {
-        currentAccounts = trialAccounts;
-        currentMetrics = trialMetrics;
-        improved = true;
       }
     }
 
@@ -861,18 +877,24 @@ const buildCandidateFromSurrogate = (
     return null;
   }
 
+  const rebalancedAccounts = rebalanceOptimizedPoolAcrossAccounts(state, refined.accounts, step);
+  const rebalancedMetrics = evaluateFullAccounts(state, rebalancedAccounts);
+  if (!rebalancedMetrics) {
+    return null;
+  }
+
   return {
     seedPriority: evaluated.genome.seedPriority,
-    accounts: refined.accounts,
-    ...refined.metrics,
+    accounts: rebalancedAccounts,
+    ...rebalancedMetrics,
   };
 };
 
 export const buildOptimizeCandidates = (state: PlannerState): OptimizeCandidate[] => {
   const settings = getOptimizerSettings(state);
   const enabledAccounts = state.accounts.filter((account) => account.enabled);
-  const debts = sortDebtAccounts(enabledAccounts);
-  const growthAccounts = sortGrowthAccounts(enabledAccounts);
+  const debts = enabledAccounts.filter((account) => account.type === 'debt');
+  const growthAccounts = enabledAccounts.filter((account) => account.type !== 'debt');
   const startedAt = Date.now();
   const deadlineMs = startedAt + settings.runtimeBudgetMs;
 

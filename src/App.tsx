@@ -2978,7 +2978,7 @@ function App() {
                   }}
                 />
               </div>
-              <div className="mt-4 text-sm text-slate-300">Exploring account order and monthly amounts using your current snowball settings...</div>
+              <div className="mt-4 text-sm text-slate-300">Exploring monthly amount allocations using your current account order and snowball settings...</div>
             </div>
           </div>
         ) : null}

@@ -40,12 +40,17 @@ The planner currently supports:
   - phase 2 split-back + full-model refinement
   - time-weighted net-worth ranking
   - slider-based preview ordered by end net worth (`0` lowest -> `100` highest)
+  - optimizer does not reorder accounts; debt order remains user-defined
+  - non-debt side is optimized via contribution split percentages
+  - final candidate amounts are rebalanced to the post-mortgage leftover pool
+  - when pool allows, each enabled non-mortgage account receives a non-zero optimized share
   - live account-value preview while sliding
   - cancel restores pre-optimize snapshot
   - apply + single-snapshot undo
   - optimize modal with fixed 7.5-second countdown/progress bar and 3 phrase slots (2.5s each)
 - Optimizer floor:
   - per-account `optimizerMinPaymentMonthly` used as optimizer monthly amount floor
+  - amortized debt floors are escrow-aware (cannot optimize below escrow)
   - real projection does not automatically apply optimizer floor as baseline payment
 - Persistence:
   - debounced localStorage autosave
@@ -97,7 +102,7 @@ The planner currently supports:
 - Objective is fixed to `time_weighted_net_worth`.
 - Candidate feasibility requires no negative `residualBeforeDynamic` month.
 - Enabled accounts are optimizer scope; disabled accounts remain unchanged and in place.
-- Optimizer may reorder enabled accounts and rewrite monthly amounts/snowball flags.
+- Optimizer rewrites monthly amounts only; it preserves account order, debt snowball toggles, and non-debt snowball disabled behavior.
 - Final candidate metrics are always produced from full per-account projection (not surrogate only).
 - UI exposes debt/asset area as simplified 1-10 relative scores for readability.
 

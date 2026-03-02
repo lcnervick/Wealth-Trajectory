@@ -3,6 +3,8 @@ import {
   aggregateGrowthPoolEvents,
   buildGrowthPoolSurrogate,
   buildOptimizeCandidates,
+  computeOptimizerSplitPoolBudget,
+  orderDebtIdsByPriority,
   pickBestCandidate,
   pickNearestCandidateByPriority,
 } from './optimizer';
@@ -66,6 +68,41 @@ describe('optimizer hybrid engine', () => {
     expect(growthPool.account.startingBalance).toBe(4000);
     expect(growthPool.account.annualRatePct).toBeGreaterThan(6);
     expect(growthPool.account.annualRatePct).toBeLessThan(12.5);
+  });
+
+  it('keeps debt order intact regardless of optimizer priority', () => {
+    const debts = [
+      {
+        id: 'd-fast-small',
+        name: 'Fast Small',
+        type: 'debt' as const,
+        startingBalance: 2000,
+        annualRatePct: 14,
+        compoundingFrequency: 'monthly' as const,
+        monthlyContribution: 0,
+        monthlyPayment: 100,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'd-slow-tiny',
+        name: 'Slow Tiny',
+        type: 'debt' as const,
+        startingBalance: 500,
+        annualRatePct: 4,
+        compoundingFrequency: 'monthly' as const,
+        monthlyContribution: 0,
+        monthlyPayment: 100,
+        snowballEnabled: true,
+        enabled: true,
+      },
+    ];
+
+    const highPriorityOrder = orderDebtIdsByPriority(debts, 100);
+    const lowPriorityOrder = orderDebtIdsByPriority(debts, 0);
+
+    expect(highPriorityOrder).toEqual(debts.map((account) => account.id));
+    expect(lowPriorityOrder).toEqual(debts.map((account) => account.id));
   });
 
   it('aggregates growth-targeted events into growth pool', () => {
@@ -134,6 +171,52 @@ describe('optimizer hybrid engine', () => {
       expect(debt).toBeDefined();
       expect((debt?.monthlyPayment ?? 0) % 50).toBe(0);
       expect(debt?.monthlyPayment ?? 0).toBeGreaterThanOrEqual(175);
+    }
+  });
+
+  it('keeps amortized debt payment floor at least escrow for optimizer runs', () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'mortgage-a',
+        name: 'Mortgage A',
+        type: 'debt',
+        startingBalance: 250000,
+        annualRatePct: 6.5,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 2300,
+        optimizerMinPaymentMonthly: 100,
+        amortized: true,
+        amortizedStartDate: '2026-01-01',
+        escrowMonthly: 700,
+        originationAmount: 275000,
+        amortizationTermYears: 30,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'asset-a',
+        name: 'Asset A',
+        type: 'asset',
+        startingBalance: 2000,
+        annualRatePct: 7,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 300,
+        monthlyPayment: 0,
+        optimizerMinPaymentMonthly: undefined,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+
+    const candidates = buildOptimizeCandidates(state);
+    expect(candidates.length).toBeGreaterThan(0);
+
+    for (const candidate of candidates) {
+      const mortgage = candidate.accounts.find((account) => account.id === 'mortgage-a');
+      expect(mortgage).toBeDefined();
+      expect(mortgage?.monthlyPayment ?? 0).toBeGreaterThanOrEqual(700);
     }
   });
 
@@ -321,5 +404,88 @@ describe('optimizer hybrid engine', () => {
         expect(account.snowballEnabled).toBe(false);
       }
     }
+  });
+
+  it('rebalances optimized monthly amounts to the post-mortgage pool and gives each enabled non-mortgage account a share', () => {
+    const state = baseState();
+    state.incomeMonthly = 10000;
+    state.consumablesMode = 'amount';
+    state.consumablesValue = 1000;
+    state.billsMonthly = 2000;
+    state.tithingPct = 10;
+    state.accounts = [
+      {
+        id: 'mortgage-a',
+        name: 'Mortgage A',
+        type: 'debt',
+        startingBalance: 250000,
+        annualRatePct: 6.5,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 2300,
+        optimizerMinPaymentMonthly: 100,
+        amortized: true,
+        amortizedStartDate: '2026-01-01',
+        escrowMonthly: 700,
+        originationAmount: 275000,
+        amortizationTermYears: 30,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 15000,
+        annualRatePct: 9,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 300,
+        optimizerMinPaymentMonthly: 100,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'asset-a',
+        name: 'Asset A',
+        type: 'asset',
+        startingBalance: 2000,
+        annualRatePct: 8,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 200,
+        monthlyPayment: 0,
+        optimizerMinPaymentMonthly: 100,
+        snowballEnabled: false,
+        enabled: true,
+      },
+      {
+        id: 'bucket-a',
+        name: 'Bucket A',
+        type: 'bucket',
+        startingBalance: 1000,
+        annualRatePct: 5,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 100,
+        monthlyPayment: 0,
+        optimizerMinPaymentMonthly: 100,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+
+    const best = pickBestCandidate(buildOptimizeCandidates(state));
+    const splitAccounts = best.accounts.filter((account) => account.enabled && !(account.type === 'debt' && account.amortized));
+    const pool = computeOptimizerSplitPoolBudget(state, best.accounts);
+    const splitTotal = splitAccounts.reduce(
+      (sum, account) => sum + (account.type === 'debt' ? Math.max(0, account.monthlyPayment) : Math.max(0, account.monthlyContribution)),
+      0,
+    );
+
+    expect(splitAccounts.length).toBeGreaterThan(0);
+    for (const account of splitAccounts) {
+      const value = account.type === 'debt' ? account.monthlyPayment : account.monthlyContribution;
+      expect(value).toBeGreaterThan(0);
+    }
+    expect(splitTotal).toBeLessThanOrEqual(pool + 1e-6);
   });
 });
