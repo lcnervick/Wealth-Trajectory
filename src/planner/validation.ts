@@ -61,6 +61,36 @@ export const validatePlannerState = (state: PlannerState): string[] => {
       warnings.push(`Account "${account.name}" has invalid compounding frequency.`);
     }
 
+    if (account.amortized !== undefined && typeof account.amortized !== 'boolean') {
+      warnings.push(`Account "${account.name}" has invalid amortized setting.`);
+    }
+
+    if (account.type !== 'debt' && account.amortized) {
+      warnings.push(`Only debt accounts can use amortization. Account "${account.name}" is not debt.`);
+    }
+
+    if (account.type === 'debt' && account.amortized) {
+      if (typeof account.amortizedStartDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(account.amortizedStartDate)) {
+        warnings.push(`Debt account "${account.name}" needs a valid amortization start date (YYYY-MM-DD).`);
+      }
+
+      if (!finite(account.originationAmount ?? NaN) || (account.originationAmount ?? 0) <= 0) {
+        warnings.push(`Debt account "${account.name}" needs a valid origination amount for amortization.`);
+      }
+
+      if (!finite(account.amortizationTermYears ?? NaN) || (account.amortizationTermYears ?? 0) <= 0) {
+        warnings.push(`Debt account "${account.name}" needs a valid amortization term (years).`);
+      }
+    }
+
+    if (account.escrowMonthly !== undefined && !finite(account.escrowMonthly)) {
+      warnings.push(`Account "${account.name}" has invalid escrow monthly amount.`);
+    }
+
+    if (account.escrowMonthly !== undefined && account.escrowMonthly < 0) {
+      warnings.push(`Account "${account.name}" escrow monthly amount must be >= 0.`);
+    }
+
     if (typeof account.snowballEnabled !== 'boolean') {
       warnings.push(`Account "${account.name}" has invalid snowball setting.`);
     }

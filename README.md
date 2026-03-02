@@ -25,12 +25,16 @@ This is a planning tool, not tax/legal/investment advice.
 - Local persistence (`localStorage`) plus JSON export/import.
 - Flexible account model (`debt`, `asset`, `bucket`).
 - Per-account compounding mode: `monthly` or `daily`.
+- Optional debt amortization timing mode with start-date control.
+- Optional amortized-loan escrow field.
+- Optional amortization origination + term fields.
 - Unified monthly amount field (mapped to payment for debts, contribution for non-debts).
 - Growth-bucket-driven snowballing for selected accounts.
 - Account row reordering (drag handle + move up/down actions).
 - Hybrid deep optimizer preview (`Debt Priority 0..100`) with apply + single-snapshot undo.
 - Scheduled events (`monthly`, `yearly`, `one_time`) for reimbursements/lump sums.
 - End-balance cards that filter the detailed monthly table.
+- Mortgage-selected account table adds `Interest Paid` and `Principal Paid` columns.
 
 ## Quick Start
 
@@ -75,7 +79,7 @@ Each of those rows also has `Auto-Calc`, which sets the selected input to:
 Each account row contains:
 
 - name
-- starting balance
+- current balance
 - annual rate
 - monthly amount
 - optimizer min payment (debt rows)
@@ -84,6 +88,11 @@ Open the vertical kebab menu for:
 
 - type (`debt`, `asset`, `bucket`)
 - compounding (`monthly`, `daily`)
+- mortgage toggle (debt only)
+- amortization start date (shown when amortized is enabled)
+- escrow monthly (shown when amortized is enabled)
+- origination amount (shown when amortized is enabled)
+- term years (shown when amortized is enabled)
 - enabled toggle
 - snowball toggle
 - move up/down
@@ -187,6 +196,17 @@ Non-snowball accounts keep their normal monthly amount behavior.
 
 - Inflation is fixed at 5% in engine calculations (input hidden).
 - Debt balances are stored as positive owed amounts and floored at `0`.
+- Amortized debt mode uses your configured monthly payment and starts that payment at the configured start date.
+- Amortized debt baseline payment is computed from:
+  - `originationAmount`
+  - `amortizationTermYears`
+  - APR (standard monthly rate: `APR / 12`)
+- For amortized debt:
+  - `enteredPI = monthlyPayment - escrowMonthly`
+  - `extraPrincipal = max(0, enteredPI - scheduledPI)`
+  - balance-reducing payment = `scheduledPI + extraPrincipal`
+  - total cash out = `balance-reducing payment + escrowMonthly`
+  - escrow is not applied to principal/interest.
 - Warning spam is deduplicated; debt-zero warning appears only for the first relevant overpay event date.
 - `Debt Exposure Score` (1-10): simple relative score where 10 means less debt hanging around over time.
 - `Asset Growth Score` (1-10): simple relative score where 10 means stronger asset buildup over time.

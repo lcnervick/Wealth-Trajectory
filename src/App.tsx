@@ -111,7 +111,7 @@ const FIELD_INFO: Record<string, InfoContent> = {
     ],
   },
   account_starting_balance: {
-    title: 'Starting Balance',
+    title: 'Current Balance',
     details: [
       'Beginning balance at month 0 of the projection.',
       'Debt balances are owed amounts; assets/buckets are owned balances.',
@@ -150,6 +150,44 @@ const FIELD_INFO: Record<string, InfoContent> = {
     details: [
       'Selects monthly or daily compounding for interest/returns.',
       'Daily uses month-length/day-count math and can change month-to-month results.',
+    ],
+  },
+  account_amortized: {
+    title: 'Mortgage',
+    details: [
+      'Debt-only option that applies mortgage-style amortization settings.',
+      'Baseline payment is computed from origination amount, term years, and APR.',
+      'Before the amortization start date, no payment is applied for that account.',
+    ],
+  },
+  account_amortized_start_date: {
+    title: 'Amortization Start Date',
+    details: [
+      'Start date that controls when amortized debt payments begin.',
+      'From that month forward, the table uses the account monthly payment value.',
+      'Format must be YYYY-MM-DD.',
+    ],
+  },
+  account_escrow_monthly: {
+    title: 'Escrow Monthly',
+    details: [
+      'Debt-only field for amortized loans where total payment includes escrow.',
+      'Escrow is treated as cash outflow but does not reduce loan balance.',
+      'Any amount above the baseline amortized P&I (after escrow) is treated as extra principal.',
+    ],
+  },
+  account_origination_amount: {
+    title: 'Origination Amount',
+    details: [
+      'Original loan amount used to compute scheduled amortized principal-and-interest payment.',
+      'Used only for amortized debt accounts.',
+    ],
+  },
+  account_amortization_term_years: {
+    title: 'Term (Years)',
+    details: [
+      'Loan term in years for amortized schedule calculation (for example 30).',
+      'Used with origination amount and APR to compute baseline amortized payment.',
     ],
   },
   account_enabled: {
@@ -238,6 +276,42 @@ const FIELD_INFO: Record<string, InfoContent> = {
   },
 };
 
+const FIELD_DEFINITIONS: Record<string, string> = {
+  projection_years: 'How many years into the future the planner will simulate.',
+  monthly_income: 'Your starting take-home income per month before expenses and allocations.',
+  income_growth_pct: 'How much you expect monthly income to grow each year.',
+  monthly_bills: 'Recurring fixed monthly costs you must pay first.',
+  tithing_pct: 'The percent of income set aside each month before other allocations.',
+  consumables_value: 'Flexible lifestyle spending each month, entered as dollars or as a percent of income.',
+  growth_bucket_value: 'The monthly pool of money available for snowball-style payments and contributions.',
+  optimizer_preview: 'A what-if mode that shows candidate account settings before you apply them.',
+  account_name: 'The label used to identify this account throughout the app.',
+  account_starting_balance: 'The account balance right now at the start of the projection.',
+  account_annual_rate: 'The yearly interest rate or return rate for this account.',
+  account_monthly_amount: 'The planned monthly payment (debt) or contribution (asset/bucket) for this account.',
+  account_min_amount: 'The minimum monthly amount the optimizer should not go below.',
+  account_type: 'Classifies the account as debt, asset, or bucket, which changes how math is applied.',
+  account_compounding:
+    'Compounding means interest builds on top of prior interest over time; this chooses whether that happens monthly or daily.',
+  account_amortized: 'Turns debt into a mortgage-style schedule with principal and interest behavior.',
+  account_amortized_start_date: 'The date the mortgage amortization schedule begins.',
+  account_escrow_monthly: 'The escrow portion of a mortgage payment that does not reduce principal.',
+  account_origination_amount: 'The original loan amount used to compute the mortgage payment schedule.',
+  account_amortization_term_years: 'The mortgage length in years used for amortization math.',
+  account_enabled: 'Whether this account is included in projections and optimizer runs.',
+  account_snowball: 'Whether this account receives dynamic money from the growth bucket in list order.',
+  metrics_view: 'How the table is grouped for display: monthly, quarterly, or yearly.',
+  event_name: 'A label so you can recognize this scheduled event.',
+  event_target: 'The account that this event adds to or subtracts from.',
+  event_kind: 'Direction of the event: credit or debit.',
+  event_amount: 'The dollar amount applied each time this event runs.',
+  event_frequency: 'How often the event runs: monthly, yearly, or one time.',
+  event_month_of_year: 'For yearly events, which month number (1-12) the event occurs in.',
+  event_occurs_after: 'For one-time events, how many months from now it should occur.',
+  event_start_after: 'For recurring events, how many months from now the event starts.',
+  event_duration: 'How long a recurring event remains active once it starts.',
+};
+
 const ensureSelection = (currentId: string, fallbackIds: string[]): string => {
   if (fallbackIds.length === 0) {
     return '';
@@ -260,6 +334,11 @@ const createAccount = (): Account => ({
   monthlyContribution: 0,
   monthlyPayment: 0,
   optimizerMinPaymentMonthly: undefined,
+  amortized: false,
+  amortizedStartDate: undefined,
+  escrowMonthly: undefined,
+  originationAmount: undefined,
+  amortizationTermYears: undefined,
   snowballEnabled: false,
   enabled: true,
 });
@@ -410,6 +489,10 @@ const withAccountType = (account: Account, nextType: Account['type']): Account =
       monthlyPayment: currentAmount,
       monthlyContribution: 0,
       optimizerMinPaymentMonthly: account.optimizerMinPaymentMonthly ?? Math.max(0, currentAmount),
+      amortized: account.amortized ?? false,
+      escrowMonthly: Math.max(0, account.escrowMonthly ?? 0),
+      originationAmount: Math.max(0, account.originationAmount ?? account.startingBalance),
+      amortizationTermYears: Math.max(1, Math.round(account.amortizationTermYears ?? 30)),
     };
   }
 
@@ -419,6 +502,11 @@ const withAccountType = (account: Account, nextType: Account['type']): Account =
     monthlyContribution: currentAmount,
     monthlyPayment: 0,
     optimizerMinPaymentMonthly: undefined,
+    amortized: false,
+    amortizedStartDate: undefined,
+    escrowMonthly: undefined,
+    originationAmount: undefined,
+    amortizationTermYears: undefined,
   };
 };
 
@@ -441,6 +529,11 @@ interface PopoverPosition {
   top: number;
 }
 
+interface MenuSize {
+  width: number;
+  height: number;
+}
+
 type MetricsView = 'monthly' | 'quarterly' | 'annual';
 
 const parseYearMonth = (dateLabel: string): { year: number; month: number } => {
@@ -453,14 +546,38 @@ const parseYearMonth = (dateLabel: string): { year: number; month: number } => {
   };
 };
 
-const aggregateProjectionRows = (rows: ProjectionRow[], view: MetricsView): ProjectionRow[] => {
+interface AccountTableRow extends ProjectionRow {
+  paymentApplied: number;
+  interestPaid: number;
+  principalPaid: number;
+  extraPrincipalPaid: number;
+}
+
+const buildAccountTableRows = (rows: ProjectionRow[]): AccountTableRow[] =>
+  rows.map((row) => {
+    const paymentApplied = row.paymentApplied ?? Math.max(0, -row.contributionOrPayment);
+    const interestPaid = row.interestPaid ?? Math.min(paymentApplied, Math.max(0, row.interestDelta));
+    const totalPrincipalPaid = Math.max(0, paymentApplied - interestPaid);
+    const extraPrincipalPaid = Math.max(0, row.extraPrincipalPaid ?? 0);
+    const principalPaid = Math.max(0, row.principalPaid ?? totalPrincipalPaid - extraPrincipalPaid);
+
+    return {
+      ...row,
+      paymentApplied,
+      interestPaid,
+      principalPaid,
+      extraPrincipalPaid,
+    };
+  });
+
+const aggregateProjectionRows = (rows: AccountTableRow[], view: MetricsView): AccountTableRow[] => {
   if (view === 'monthly') {
     return rows;
   }
 
-  const grouped: ProjectionRow[] = [];
+  const grouped: AccountTableRow[] = [];
   let currentKey = '';
-  let currentRow: ProjectionRow | null = null;
+  let currentRow: AccountTableRow | null = null;
 
   for (const row of rows) {
     const { year, month } = parseYearMonth(row.dateLabel);
@@ -489,6 +606,10 @@ const aggregateProjectionRows = (rows: ProjectionRow[], view: MetricsView): Proj
       eventDelta: currentRow.eventDelta + row.eventDelta,
       endBalance: row.endBalance,
       endBalanceReal: row.endBalanceReal,
+      paymentApplied: currentRow.paymentApplied + row.paymentApplied,
+      interestPaid: currentRow.interestPaid + row.interestPaid,
+      principalPaid: currentRow.principalPaid + row.principalPaid,
+      extraPrincipalPaid: currentRow.extraPrincipalPaid + row.extraPrincipalPaid,
     };
   }
 
@@ -729,6 +850,7 @@ function App() {
   const [dropTargetAccountId, setDropTargetAccountId] = useState<string>('');
   const [openMenuAccountId, setOpenMenuAccountId] = useState<string>('');
   const [menuPosition, setMenuPosition] = useState<PopoverPosition>({ left: 8, top: 8 });
+  const [menuSize, setMenuSize] = useState<MenuSize>({ width: 252, height: 315 });
   const [activeInfoKey, setActiveInfoKey] = useState<string | null>(null);
   const [dismissedWarnings, setDismissedWarnings] = useState<string[]>([]);
   const [collapsedSections, setCollapsedSections] = useState<{
@@ -756,11 +878,33 @@ function App() {
           account.optimizerMinPaymentMonthly === undefined
             ? undefined
             : Math.max(0, Number.isFinite(account.optimizerMinPaymentMonthly) ? account.optimizerMinPaymentMonthly : 0);
+        const normalizedAmortized = account.type === 'debt' ? Boolean(account.amortized) : false;
+        const normalizedAmortizedStartDate =
+          normalizedAmortized && typeof account.amortizedStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(account.amortizedStartDate)
+            ? account.amortizedStartDate
+            : undefined;
+        const normalizedEscrowMonthly =
+          account.type === 'debt'
+            ? Math.max(0, Number.isFinite(account.escrowMonthly) ? (account.escrowMonthly as number) : 0)
+            : undefined;
+        const normalizedOriginationAmount =
+          account.type === 'debt'
+            ? Math.max(0, Number.isFinite(account.originationAmount) ? (account.originationAmount as number) : account.startingBalance)
+            : undefined;
+        const normalizedAmortizationTermYears =
+          account.type === 'debt'
+            ? Math.max(1, Math.round(Number.isFinite(account.amortizationTermYears) ? (account.amortizationTermYears as number) : 30))
+            : undefined;
 
         if (
           normalizedCompounding === account.compoundingFrequency &&
           normalizedSnowball === account.snowballEnabled &&
-          normalizedFloor === account.optimizerMinPaymentMonthly
+          normalizedFloor === account.optimizerMinPaymentMonthly &&
+          normalizedAmortized === account.amortized &&
+          normalizedAmortizedStartDate === account.amortizedStartDate &&
+          normalizedEscrowMonthly === account.escrowMonthly &&
+          normalizedOriginationAmount === account.originationAmount &&
+          normalizedAmortizationTermYears === account.amortizationTermYears
         ) {
           return account;
         }
@@ -770,6 +914,11 @@ function App() {
           ...account,
           compoundingFrequency: normalizedCompounding,
           optimizerMinPaymentMonthly: normalizedFloor,
+          amortized: normalizedAmortized,
+          amortizedStartDate: normalizedAmortizedStartDate,
+          escrowMonthly: normalizedEscrowMonthly,
+          originationAmount: normalizedOriginationAmount,
+          amortizationTermYears: normalizedAmortizationTermYears,
           snowballEnabled: normalizedSnowball,
         };
       });
@@ -861,8 +1010,14 @@ function App() {
     };
   }, []);
 
+  const selectedAccount = useMemo(
+    () => state.accounts.find((account) => account.id === selectedAccountId),
+    [selectedAccountId, state.accounts],
+  );
+  const isSelectedMortgageAccount = Boolean(selectedAccount?.type === 'debt' && selectedAccount.amortized);
   const rows = useMemo(() => getAccountRows(projection, selectedAccountId), [projection, selectedAccountId]);
-  const tableRows = useMemo(() => aggregateProjectionRows(rows, metricsView), [rows, metricsView]);
+  const mortgageRows = useMemo(() => buildAccountTableRows(rows), [rows]);
+  const tableRows = useMemo(() => aggregateProjectionRows(mortgageRows, metricsView), [mortgageRows, metricsView]);
 
   const metrics = useMemo(() => {
     if (rows.length === 0) {
@@ -871,6 +1026,9 @@ function App() {
         endBalance: 0,
         endBalanceReal: 0,
         totalInterest: 0,
+        totalInterestPaid: 0,
+        totalPrincipalPaid: 0,
+        totalPaymentApplied: 0,
         totalContribution: 0,
         totalEvents: 0,
         delta: 0,
@@ -883,17 +1041,23 @@ function App() {
     const totalInterest = rows.reduce((sum, row) => sum + row.interestDelta, 0);
     const totalContribution = rows.reduce((sum, row) => sum + row.contributionOrPayment, 0);
     const totalEvents = rows.reduce((sum, row) => sum + row.eventDelta, 0);
+    const totalPaymentApplied = mortgageRows.reduce((sum, row) => sum + row.paymentApplied, 0);
+    const totalInterestPaid = mortgageRows.reduce((sum, row) => sum + row.interestPaid, 0);
+    const totalPrincipalPaid = mortgageRows.reduce((sum, row) => sum + row.principalPaid + row.extraPrincipalPaid, 0);
 
     return {
       startBalance,
       endBalance,
       endBalanceReal,
       totalInterest,
+      totalInterestPaid,
+      totalPrincipalPaid,
+      totalPaymentApplied,
       totalContribution,
       totalEvents,
       delta: endBalance - startBalance,
     };
-  }, [rows]);
+  }, [mortgageRows, rows]);
 
   const warnings = useMemo(() => {
     const allWarnings = [...validatePlannerState(state), ...projection.warnings];
@@ -941,11 +1105,6 @@ function App() {
       Math.max(...assetAreas),
     );
   }, [optimizePreview, selectedOptimizeCandidate]);
-
-  const accountLookup = useMemo(
-    () => new Map(state.accounts.map((account) => [account.id, account])),
-    [state.accounts],
-  );
 
   const updateState = (updater: (prev: PlannerState) => PlannerState): void => {
     setState((prev) => updater(prev));
@@ -1160,6 +1319,37 @@ function App() {
     setOpenMenuAccountId('');
   };
 
+  const getAccountMenuSize = (account: Account | undefined): MenuSize => {
+    if (account?.type === 'debt' && account.amortized) {
+      return { width: 405, height: 465 };
+    }
+
+    return { width: 252, height: 330 };
+  };
+
+  const positionAccountMenu = (accountId: string): void => {
+    const anchor = menuButtonRefs.current[accountId];
+    if (!anchor) {
+      return;
+    }
+
+    const account = state.accounts.find((item) => item.id === accountId);
+    const size = getAccountMenuSize(account);
+    const rect = anchor.getBoundingClientRect();
+    const margin = 8;
+    const measuredHeight = menuRef.current?.offsetHeight ?? size.height;
+    const preferredLeft = rect.right - size.width;
+    const preferredTop = rect.bottom - measuredHeight;
+    const maxLeft = Math.max(margin, window.innerWidth - size.width - margin);
+    const maxTop = Math.max(margin, window.innerHeight - measuredHeight - margin);
+
+    const left = Math.min(Math.max(preferredLeft, margin), maxLeft);
+    const top = Math.min(Math.max(preferredTop, margin), maxTop);
+
+    setMenuSize(size);
+    setMenuPosition({ left, top });
+  };
+
   const openInfo = (key: string): void => {
     setActiveInfoKey(key);
   };
@@ -1182,6 +1372,10 @@ function App() {
     }
 
     const onPointerDown = (event: MouseEvent): void => {
+      if (activeInfoKey) {
+        return;
+      }
+
       const target = event.target as Node;
       const button = menuButtonRefs.current[openMenuAccountId];
 
@@ -1193,6 +1387,10 @@ function App() {
     };
 
     const onEscape = (event: KeyboardEvent): void => {
+      if (activeInfoKey) {
+        return;
+      }
+
       if (event.key === 'Escape') {
         closeMenu();
       }
@@ -1205,7 +1403,7 @@ function App() {
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onEscape);
     };
-  }, [openMenuAccountId]);
+  }, [activeInfoKey, openMenuAccountId]);
 
   const toggleAccountMenu = (accountId: string): void => {
     if (openMenuAccountId === accountId) {
@@ -1213,28 +1411,28 @@ function App() {
       return;
     }
 
-    const anchor = menuButtonRefs.current[accountId];
-    if (!anchor) {
+    positionAccountMenu(accountId);
+    setOpenMenuAccountId(accountId);
+  };
+
+  useEffect(() => {
+    if (!openMenuAccountId) {
       return;
     }
 
-    const rect = anchor.getBoundingClientRect();
-    const menuWidth = 224;
-    const menuHeight = 420;
-    const margin = 8;
+    const updatePosition = (): void => {
+      positionAccountMenu(openMenuAccountId);
+    };
 
-    const preferredLeft = rect.right - menuWidth;
-    const preferredTop = rect.bottom + margin;
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
 
-    const left = Math.min(Math.max(preferredLeft, margin), window.innerWidth - menuWidth - margin);
-    const top =
-      preferredTop + menuHeight > window.innerHeight
-        ? Math.max(rect.top - menuHeight - margin, margin)
-        : preferredTop;
-
-    setMenuPosition({ left, top });
-    setOpenMenuAccountId(accountId);
-  };
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [openMenuAccountId, state.accounts]);
 
   const onImportFile = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = event.target.files?.[0];
@@ -1338,7 +1536,7 @@ function App() {
 
   const residualModeLabel = state.bucketMode === 'amount' ? 'Bucket target ($)' : 'Bucket target (% of income)';
   const projectionHorizonMonths = Math.max(1, state.projectionYears * 12);
-  const selectedAccountName = accountLookup.get(selectedAccountId)?.name ?? 'Selected Account';
+  const selectedAccountName = selectedAccount?.name ?? 'Selected Account';
   const periodLabel = metricsView === 'monthly' ? 'Month' : metricsView === 'quarterly' ? 'Quarter' : 'Year';
   const optimizeScoreDelta =
     selectedOptimizeCandidate && optimizePreview
@@ -1350,6 +1548,9 @@ function App() {
     : `border-emerald-700 bg-emerald-950/30 ${themeMode === 'light' ? 'text-slate-900' : 'text-emerald-100'}`;
   const optimizerActivePhrase = optimizerPhraseCycle[optimizerPhraseIndex] ?? 'Optimizing your plan...';
   const activeInfo = activeInfoKey ? FIELD_INFO[activeInfoKey] : null;
+  const activeInfoDefinition = activeInfoKey
+    ? FIELD_DEFINITIONS[activeInfoKey] ?? 'This field controls how the planner uses this value in calculations.'
+    : '';
 
   return (
     <div className={`min-h-screen ${themeMode === 'light' ? 'theme-light bg-slate-100 text-slate-900' : 'bg-slate-950 text-slate-100'}`}>
@@ -1411,7 +1612,7 @@ function App() {
                   <div className="grid gap-3 md:grid-cols-2">
                 <label className="text-sm">
                   <span className="flex items-start justify-between gap-2">
-                    <span>Monthly Income</span>
+                    <span>Monthly Income (after taxes)</span>
                     <InfoButton onClick={() => openInfo('monthly_income')} ariaLabel="Monthly Income info" />
                   </span>
                   <input
@@ -1716,6 +1917,7 @@ function App() {
                   const rowMenuButtonClass = `rounded-lg bg-transparent px-3 pb-3 text-center text-sm ${
                     isDisabledAccount ? 'text-slate-500 hover:text-slate-300' : 'text-slate-300 hover:text-slate-100'
                   }`;
+                  const useMortgageSplitMenu = account.type === 'debt' && Boolean(account.amortized);
 
                   return (
                     <div
@@ -1771,11 +1973,11 @@ function App() {
                         </label>
                         <label className={rowLabelClass}>
                           <span className="flex items-start justify-between gap-2">
-                            <span>Starting Balance</span>
-                            <InfoButton onClick={() => openInfo('account_starting_balance')} ariaLabel="Starting Balance info" />
+                            <span>Current Balance</span>
+                            <InfoButton onClick={() => openInfo('account_starting_balance')} ariaLabel="Current Balance info" />
                           </span>
                           <input
-                            aria-label={`Starting Balance ${account.id}`}
+                            aria-label={`Current Balance ${account.id}`}
                             className={rowInputClass}
                             type="number"
                             step="1"
@@ -1858,9 +2060,22 @@ function App() {
                           {openMenuAccountId === account.id ? (
                             <div
                               ref={menuRef}
-                              style={{ left: menuPosition.left, top: menuPosition.top }}
-                              className="fixed z-50 max-h-[calc(100vh-16px)] w-56 overflow-y-auto rounded-lg border border-slate-700 bg-slate-900 p-3 shadow-xl"
+                              style={{ left: menuPosition.left, top: menuPosition.top, width: menuSize.width }}
+                              className="fixed z-50 max-h-[calc(100vh-16px)] overflow-y-auto overscroll-contain rounded-lg border border-slate-700 bg-slate-900 p-3 shadow-xl"
                             >
+                            <div className="mb-3 flex items-center justify-between gap-2 border-b border-slate-700 pb-2">
+                              <div className="min-w-0 truncate text-sm font-semibold text-slate-100">{account.name || 'Account'}</div>
+                              <button
+                                type="button"
+                                aria-label={`Close Account Menu ${account.id}`}
+                                className="rounded-lg border border-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800"
+                                onClick={closeMenu}
+                              >
+                                Close
+                              </button>
+                            </div>
+                            <div className={useMortgageSplitMenu ? 'grid grid-cols-2 gap-3' : ''}>
+                            <div>
                             <label className="block text-xs uppercase tracking-wide text-slate-400">
                               <span className="flex items-start justify-between gap-2">
                                 <span>Type</span>
@@ -1916,6 +2131,121 @@ function App() {
                               <InfoButton onClick={() => openInfo('account_enabled')} ariaLabel="Enabled info" />
                             </div>
 
+                            {account.type === 'debt' ? (
+                              <div className="mt-2 flex items-center justify-between gap-2 text-sm text-slate-200">
+                                <label className="flex items-center gap-2">
+                                  <input
+                                    aria-label={`Mortgage ${account.id}`}
+                                    type="checkbox"
+                                    checked={Boolean(account.amortized)}
+                                    onChange={(event) =>
+                                      updateAccount(account.id, (prev) => ({
+                                        ...prev,
+                                        amortized: event.target.checked,
+                                      }))
+                                    }
+                                  />
+                                  Mortgage
+                                </label>
+                                <InfoButton onClick={() => openInfo('account_amortized')} ariaLabel="Mortgage info" />
+                              </div>
+                            ) : null}
+
+                            {account.type === 'debt' && account.amortized && !useMortgageSplitMenu ? (
+                              <>
+                                <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
+                                  <span className="flex items-start justify-between gap-2">
+                                    <span>Start Date</span>
+                                    <InfoButton
+                                      onClick={() => openInfo('account_amortized_start_date')}
+                                      ariaLabel="Amortization Start Date info"
+                                    />
+                                  </span>
+                                  <input
+                                    aria-label={`Amortization Start Date ${account.id}`}
+                                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                    type="date"
+                                    value={account.amortizedStartDate ?? ''}
+                                    onChange={(event) =>
+                                      updateAccount(account.id, (prev) => ({
+                                        ...prev,
+                                        amortizedStartDate: event.target.value || undefined,
+                                      }))
+                                    }
+                                  />
+                                </label>
+                                <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
+                                  <span className="flex items-start justify-between gap-2">
+                                    <span>Origination Amount</span>
+                                    <InfoButton
+                                      onClick={() => openInfo('account_origination_amount')}
+                                      ariaLabel="Origination Amount info"
+                                    />
+                                  </span>
+                                  <input
+                                    aria-label={`Origination Amount ${account.id}`}
+                                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                    type="number"
+                                    min={0}
+                                    step="1"
+                                    value={account.originationAmount ?? account.startingBalance}
+                                    onChange={(event) =>
+                                      updateAccount(account.id, (prev) => ({
+                                        ...prev,
+                                        originationAmount: Math.max(0, toNumber(event.target.value)),
+                                      }))
+                                    }
+                                  />
+                                </label>
+                                <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
+                                  <span className="flex items-start justify-between gap-2">
+                                    <span>Term (Years)</span>
+                                    <InfoButton
+                                      onClick={() => openInfo('account_amortization_term_years')}
+                                      ariaLabel="Amortization Term info"
+                                    />
+                                  </span>
+                                  <input
+                                    aria-label={`Term Years ${account.id}`}
+                                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                    type="number"
+                                    min={1}
+                                    step="1"
+                                    value={account.amortizationTermYears ?? 30}
+                                    onChange={(event) =>
+                                      updateAccount(account.id, (prev) => ({
+                                        ...prev,
+                                        amortizationTermYears: Math.max(1, Math.round(toNumber(event.target.value))),
+                                      }))
+                                    }
+                                  />
+                                </label>
+                                <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
+                                  <span className="flex items-start justify-between gap-2">
+                                    <span>Escrow Monthly</span>
+                                    <InfoButton
+                                      onClick={() => openInfo('account_escrow_monthly')}
+                                      ariaLabel="Escrow Monthly info"
+                                    />
+                                  </span>
+                                  <input
+                                    aria-label={`Escrow Monthly ${account.id}`}
+                                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                    type="number"
+                                    min={0}
+                                    step="1"
+                                    value={account.escrowMonthly ?? 0}
+                                    onChange={(event) =>
+                                      updateAccount(account.id, (prev) => ({
+                                        ...prev,
+                                        escrowMonthly: Math.max(0, toNumber(event.target.value)),
+                                      }))
+                                    }
+                                  />
+                                </label>
+                              </>
+                            ) : null}
+
                             <div className="mt-2 flex items-center justify-between gap-2 text-sm text-slate-200">
                               <label className="flex items-center gap-2">
                                 <input
@@ -1930,29 +2260,6 @@ function App() {
                               </label>
                               <InfoButton onClick={() => openInfo('account_snowball')} ariaLabel="Snowball info" />
                             </div>
-
-                            {account.type === 'debt' ? (
-                              <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
-                                <span className="flex items-start justify-between gap-2">
-                                  <span>Min Payment</span>
-                                  <InfoButton onClick={() => openInfo('account_min_amount')} ariaLabel="Min Payment info" />
-                                </span>
-                                <input
-                                  aria-label={`Min Payment ${account.id}`}
-                                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
-                                  type="number"
-                                  min={0}
-                                  step="1"
-                                  value={account.optimizerMinPaymentMonthly ?? account.monthlyPayment}
-                                  onChange={(event) =>
-                                    updateAccount(account.id, (prev) => ({
-                                      ...prev,
-                                      optimizerMinPaymentMonthly: Math.max(0, toNumber(event.target.value)),
-                                    }))
-                                  }
-                                />
-                              </label>
-                            ) : null}
 
                             <div className="mt-3 grid grid-cols-2 gap-2">
                               <button
@@ -1992,6 +2299,106 @@ function App() {
                             >
                               Delete
                             </button>
+                            </div>
+
+                            {useMortgageSplitMenu ? (
+                              <div className="border-l border-slate-700 pl-3">
+                                <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-300">
+                                  Mortgage Settings
+                                </div>
+                                <label className="mt-2 block text-xs uppercase tracking-wide text-slate-400">
+                                  <span className="flex items-start justify-between gap-2">
+                                    <span>Start Date</span>
+                                    <InfoButton
+                                      onClick={() => openInfo('account_amortized_start_date')}
+                                      ariaLabel="Amortization Start Date info"
+                                    />
+                                  </span>
+                                  <input
+                                    aria-label={`Amortization Start Date ${account.id}`}
+                                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                    type="date"
+                                    value={account.amortizedStartDate ?? ''}
+                                    onChange={(event) =>
+                                      updateAccount(account.id, (prev) => ({
+                                        ...prev,
+                                        amortizedStartDate: event.target.value || undefined,
+                                      }))
+                                    }
+                                  />
+                                </label>
+                                <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
+                                  <span className="flex items-start justify-between gap-2">
+                                    <span>Origination Amount</span>
+                                    <InfoButton
+                                      onClick={() => openInfo('account_origination_amount')}
+                                      ariaLabel="Origination Amount info"
+                                    />
+                                  </span>
+                                  <input
+                                    aria-label={`Origination Amount ${account.id}`}
+                                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                    type="number"
+                                    min={0}
+                                    step="1"
+                                    value={account.originationAmount ?? account.startingBalance}
+                                    onChange={(event) =>
+                                      updateAccount(account.id, (prev) => ({
+                                        ...prev,
+                                        originationAmount: Math.max(0, toNumber(event.target.value)),
+                                      }))
+                                    }
+                                  />
+                                </label>
+                                <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
+                                  <span className="flex items-start justify-between gap-2">
+                                    <span>Term (Years)</span>
+                                    <InfoButton
+                                      onClick={() => openInfo('account_amortization_term_years')}
+                                      ariaLabel="Amortization Term info"
+                                    />
+                                  </span>
+                                  <input
+                                    aria-label={`Term Years ${account.id}`}
+                                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                    type="number"
+                                    min={1}
+                                    step="1"
+                                    value={account.amortizationTermYears ?? 30}
+                                    onChange={(event) =>
+                                      updateAccount(account.id, (prev) => ({
+                                        ...prev,
+                                        amortizationTermYears: Math.max(1, Math.round(toNumber(event.target.value))),
+                                      }))
+                                    }
+                                  />
+                                </label>
+                                <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
+                                  <span className="flex items-start justify-between gap-2">
+                                    <span>Escrow Monthly</span>
+                                    <InfoButton
+                                      onClick={() => openInfo('account_escrow_monthly')}
+                                      ariaLabel="Escrow Monthly info"
+                                    />
+                                  </span>
+                                  <input
+                                    aria-label={`Escrow Monthly ${account.id}`}
+                                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                    type="number"
+                                    min={0}
+                                    step="1"
+                                    value={account.escrowMonthly ?? 0}
+                                    onChange={(event) =>
+                                      updateAccount(account.id, (prev) => ({
+                                        ...prev,
+                                        escrowMonthly: Math.max(0, toNumber(event.target.value)),
+                                      }))
+                                    }
+                                  />
+                                </label>
+                              </div>
+                            ) : null}
+                            </div>
                             </div>
                           ) : null}
                         </div>
@@ -2264,14 +2671,25 @@ function App() {
                   </select>
                 </label>
               </div>
-              <div className="mt-3 grid gap-3 md:grid-cols-3 xl:grid-cols-7">
+              <div className={`mt-3 grid gap-3 md:grid-cols-3 ${isSelectedMortgageAccount ? 'xl:grid-cols-8' : 'xl:grid-cols-7'}`}>
                 <MetricCard label="Start Balance" value={formatCurrency(metrics.startBalance)} />
                 <MetricCard label="End Balance" value={formatCurrency(metrics.endBalance)} />
                 <MetricCard label="End Balance (Real)" value={formatCurrency(metrics.endBalanceReal)} />
-                <MetricCard label="Total Interest" value={formatCurrency(metrics.totalInterest)} />
-                <MetricCard label="Total Contribution" value={formatCurrency(metrics.totalContribution)} />
                 <MetricCard label="Total Events" value={formatCurrency(metrics.totalEvents)} />
-                <MetricCard label="Net Delta" value={formatCurrency(metrics.delta)} />
+                {!isSelectedMortgageAccount ? (
+                  <>
+                    <MetricCard label="Total Interest" value={formatCurrency(metrics.totalInterest)} />
+                    <MetricCard label="Total Contribution" value={formatCurrency(metrics.totalContribution)} />
+                    <MetricCard label="Net Delta" value={formatCurrency(metrics.delta)} />
+                  </>
+                ) : null}
+                {isSelectedMortgageAccount ? (
+                  <>
+                    <MetricCard label="Interest Paid" value={formatCurrency(metrics.totalInterestPaid)} />
+                    <MetricCard label="Principal Paid" value={formatCurrency(metrics.totalPrincipalPaid)} />
+                    <MetricCard label="Payment Applied" value={formatCurrency(metrics.totalPaymentApplied)} />
+                  </>
+                ) : null}
               </div>
 
               <div className="mt-4 overflow-x-auto rounded-xl border border-slate-800">
@@ -2280,8 +2698,15 @@ function App() {
                     <tr>
                       <th className="px-3 py-2">{periodLabel}</th>
                       <th className="px-3 py-2">Start</th>
-                      <th className="px-3 py-2">Interest</th>
+                      {!isSelectedMortgageAccount ? <th className="px-3 py-2">Interest</th> : null}
                       <th className="px-3 py-2">Contribution/Payment</th>
+                      {isSelectedMortgageAccount ? (
+                        <>
+                          <th className="px-3 py-2">Interest Paid</th>
+                          <th className="px-3 py-2">Principal Paid</th>
+                          <th className="px-3 py-2">Extra Principal Paid</th>
+                        </>
+                      ) : null}
                       <th className="px-3 py-2">Event</th>
                       <th className="px-3 py-2">End</th>
                       <th className="px-3 py-2">End Real</th>
@@ -2292,8 +2717,15 @@ function App() {
                       <tr key={`${row.accountId}-${row.monthIndex}`}>
                         <td className="px-3 py-2 text-slate-300">{row.dateLabel}</td>
                         <td className="px-3 py-2">{formatCurrency(row.startBalance)}</td>
-                        <td className="px-3 py-2">{formatCurrency(row.interestDelta)}</td>
+                        {!isSelectedMortgageAccount ? <td className="px-3 py-2">{formatCurrency(row.interestDelta)}</td> : null}
                         <td className="px-3 py-2">{formatCurrency(row.contributionOrPayment)}</td>
+                        {isSelectedMortgageAccount ? (
+                          <>
+                            <td className="px-3 py-2">{formatCurrency(row.interestPaid)}</td>
+                            <td className="px-3 py-2">{formatCurrency(row.principalPaid)}</td>
+                            <td className="px-3 py-2">{formatCurrency(row.extraPrincipalPaid)}</td>
+                          </>
+                        ) : null}
                         <td className="px-3 py-2">{formatCurrency(row.eventDelta)}</td>
                         <td className="px-3 py-2">{formatCurrency(row.endBalance)}</td>
                         <td className="px-3 py-2">{formatCurrency(row.endBalanceReal)}</td>
@@ -2301,7 +2733,7 @@ function App() {
                     ))}
                     {tableRows.length === 0 ? (
                       <tr>
-                        <td className="px-3 py-4 text-slate-400" colSpan={7}>
+                        <td className="px-3 py-4 text-slate-400" colSpan={isSelectedMortgageAccount ? 9 : 7}>
                           No monthly rows available.
                         </td>
                       </tr>
@@ -2445,6 +2877,10 @@ function App() {
                 >
                   Close
                 </button>
+              </div>
+              <div className="mt-3 rounded-lg border border-cyan-800/60 bg-cyan-950/20 p-3">
+                <div className="text-xs uppercase tracking-wide text-cyan-300">What This Means</div>
+                <p className="mt-1 text-sm text-cyan-50">{activeInfoDefinition}</p>
               </div>
               <div className="mt-3 space-y-2 text-sm text-slate-200">
                 {activeInfo.details.map((detail) => (

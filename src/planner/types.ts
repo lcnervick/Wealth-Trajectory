@@ -26,6 +26,11 @@ export interface Account {
   monthlyContribution: number;
   monthlyPayment: number;
   optimizerMinPaymentMonthly?: number;
+  amortized?: boolean;
+  amortizedStartDate?: string;
+  escrowMonthly?: number;
+  originationAmount?: number;
+  amortizationTermYears?: number;
   snowballEnabled: boolean;
   enabled: boolean;
 }
@@ -69,6 +74,10 @@ export interface ProjectionRow {
   eventDelta: number;
   endBalance: number;
   endBalanceReal: number;
+  paymentApplied?: number;
+  interestPaid?: number;
+  principalPaid?: number;
+  extraPrincipalPaid?: number;
 }
 
 export interface CashFlowSnapshot {

@@ -27,6 +27,23 @@ const isPlannerState = (value: unknown): value is PlannerState => {
 
 const finiteOr = (value: unknown, fallback: number): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+const normalizeDateValue = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+
+  const trimmed = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return undefined;
+  }
+
+  const parsed = new Date(`${trimmed}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) {
+    return undefined;
+  }
+
+  return trimmed;
+};
 
 const normalizeBucketMode = (value: unknown): PlannerState['bucketMode'] => {
   if (value === 'amount' || value === 'percent_income') {
@@ -78,6 +95,11 @@ const normalizePlannerState = (state: PlannerState): PlannerState => {
         account.optimizerMinPaymentMonthly === undefined
           ? undefined
           : Math.max(0, finiteOr(account.optimizerMinPaymentMonthly, 0)),
+      amortized: account.type === 'debt' ? Boolean(account.amortized) : false,
+      amortizedStartDate: account.type === 'debt' ? normalizeDateValue(account.amortizedStartDate) : undefined,
+      escrowMonthly: account.type === 'debt' ? Math.max(0, finiteOr(account.escrowMonthly, 0)) : undefined,
+      originationAmount: account.type === 'debt' ? Math.max(0, finiteOr(account.originationAmount, account.startingBalance)) : undefined,
+      amortizationTermYears: account.type === 'debt' ? Math.max(1, Math.round(finiteOr(account.amortizationTermYears, 30))) : undefined,
       snowballEnabled: Boolean(account.snowballEnabled),
       enabled: Boolean(account.enabled),
     })),

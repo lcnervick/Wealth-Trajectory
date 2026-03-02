@@ -25,6 +25,7 @@ The planner currently supports:
 - Account menu controls for:
   - account type (`debt`, `asset`, `bucket`)
   - compounding (`monthly`, `daily`)
+  - amortized toggle + amortization start date (debt only)
   - enable/disable
   - snowball opt-in
   - move up/down
@@ -67,6 +68,19 @@ The planner currently supports:
 - Per-account `compoundingFrequency`:
   - `monthly`: effective monthly conversion from annual rate
   - `daily`: daily-rate approximation over actual days in current month/year
+
+### Amortization
+
+- Debt accounts may enable `amortized` mode.
+- When enabled with a valid `amortizedStartDate`, projection starts payments at that date.
+- Baseline amortized P&I payment is computed from:
+  - `originationAmount`
+  - `amortizationTermYears`
+  - APR using standard monthly rate (`APR/12`)
+- If configured `monthlyPayment - escrowMonthly` exceeds baseline P&I, delta is treated as extra principal.
+- Optional `escrowMonthly` (amortized debt) is treated as cash outflow only:
+  - debt balance reduction uses amortized scheduled P&I plus any extra principal
+  - escrow does not reduce principal.
 
 ### Growth Bucket + Snowball
 

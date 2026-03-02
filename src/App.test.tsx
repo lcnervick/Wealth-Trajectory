@@ -233,6 +233,14 @@ describe('App', () => {
     fireEvent.click(actionsButton);
 
     expect(screen.getByLabelText('Compounding alpha')).toBeInTheDocument();
+    expect(screen.getByLabelText('Mortgage alpha')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Amortization Start Date alpha')).not.toBeInTheDocument();
+
+    await user.click(screen.getByLabelText('Mortgage alpha'));
+    expect(screen.getByLabelText('Amortization Start Date alpha')).toBeInTheDocument();
+    expect(screen.getByLabelText('Origination Amount alpha')).toBeInTheDocument();
+    expect(screen.getByLabelText('Term Years alpha')).toBeInTheDocument();
+    expect(screen.getByLabelText('Escrow Monthly alpha')).toBeInTheDocument();
 
     await user.selectOptions(screen.getByLabelText('Account Type alpha'), 'asset');
 
@@ -630,13 +638,43 @@ describe('App', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Account Actions debt-a' }));
-    const floorInput = screen.getByLabelText('Min Payment debt-a');
+    const floorInput = screen.getByLabelText('Min Payment Inline debt-a');
     expect(floorInput).toHaveValue(450);
 
     await user.clear(floorInput);
     await user.type(floorInput, '625');
     expect(floorInput).toHaveValue(625);
+  });
+
+  it('keeps the account menu open when closing an info modal launched from the menu', async () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'alpha',
+        name: 'Alpha',
+        type: 'debt',
+        startingBalance: 12000,
+        annualRatePct: 8,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 200,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: 'Account Actions alpha' }));
+    expect(screen.getByLabelText('Account Type alpha')).toBeInTheDocument();
+
+    await user.click(screen.getByTitle('Account Type info'));
+    expect(screen.getByText('Account Type')).toBeInTheDocument();
+    await user.click(screen.getByLabelText('Close Info'));
+
+    expect(screen.getByLabelText('Account Type alpha')).toBeInTheDocument();
   });
 
   it('uses duration-based event inputs instead of raw month-index end fields', async () => {

@@ -72,6 +72,70 @@ describe('runProjection', () => {
     expect(final.endBalance).toBe(0);
   });
 
+  it('uses configured monthly payment for amortized debt after its start date', () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'mortgage-1',
+        name: 'Mortgage',
+        type: 'debt',
+        startingBalance: 120000,
+        annualRatePct: 6,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 2300,
+        amortized: true,
+        amortizedStartDate: '2026-03-01',
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+    const firstRow = result.rowsByAccount['mortgage-1'][0];
+    const marchRow = result.rowsByAccount['mortgage-1'][2];
+
+    approx(Math.abs(firstRow.contributionOrPayment), 0, 0.0001);
+    approx(Math.abs(marchRow.contributionOrPayment), 2300, 0.0001);
+  });
+
+  it('treats amortized escrow as cash outflow but not debt payoff', () => {
+    const state = baseState();
+    state.accounts = [
+      {
+        id: 'mortgage-escrow',
+        name: 'Mortgage Escrow',
+        type: 'debt',
+        startingBalance: 275000,
+        annualRatePct: 6.5,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 2300,
+        amortized: true,
+        amortizedStartDate: '2026-01-01',
+        escrowMonthly: 600,
+        originationAmount: 275000,
+        amortizationTermYears: 30,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+    const firstRow = result.rowsByAccount['mortgage-escrow'][0];
+    const monthlyRate = 0.065 / 12;
+    const termMonths = 30 * 12;
+    const scheduledPi = 275000 * (monthlyRate / (1 - Math.pow(1 + monthlyRate, -termMonths)));
+    const enteredPi = 2300 - 600;
+    const appliedPi = Math.max(enteredPi, scheduledPi);
+    const expectedInterest = 275000 * monthlyRate;
+    const expectedEnd = 275000 + expectedInterest - appliedPi;
+
+    expect(firstRow.contributionOrPayment).toBeCloseTo(-appliedPi, 8);
+    expect(firstRow.endBalance).toBeCloseTo(expectedEnd, 6);
+    expect(result.cashFlow[0]?.debtPayments).toBeCloseTo(appliedPi + 600, 8);
+  });
+
   it('compounds an asset with annual rate conversion', () => {
     const state = baseState();
     state.accounts = [
