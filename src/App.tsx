@@ -21,6 +21,7 @@ import { validatePlannerState } from './planner/validation';
 import optimizerPhrases from './data/optimizer-phrases.json';
 
 const saveDelayMs = 300;
+const themeStorageKey = 'wealth-planner-theme';
 
 const accountTypeLabel: Record<Account['type'], string> = {
   debt: 'Debt',
@@ -702,6 +703,14 @@ const buildOptimizeCandidatesAsync = async (plannerState: PlannerState): Promise
 };
 
 function App() {
+  const [themeMode, setThemeMode] = useState<'light' | 'dark'>(() => {
+    const saved = localStorage.getItem(themeStorageKey);
+    if (saved === 'light' || saved === 'dark') {
+      return saved;
+    }
+
+    return 'dark';
+  });
   const [state, setState] = useState<PlannerState>(() => loadPlannerState());
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [metricsView, setMetricsView] = useState<MetricsView>('monthly');
@@ -794,6 +803,10 @@ function App() {
 
     return () => window.clearTimeout(timer);
   }, [state]);
+
+  useEffect(() => {
+    localStorage.setItem(themeStorageKey, themeMode);
+  }, [themeMode]);
 
   useEffect(() => {
     if (!isOptimizing) {
@@ -1333,19 +1346,31 @@ function App() {
       : 0;
   const plannerModeLabel = optimizePreview ? 'Optimize Preview Mode' : 'Real Mode';
   const plannerModeClassName = optimizePreview
-    ? 'border-cyan-700 bg-cyan-950/30 text-cyan-100'
-    : 'border-emerald-700 bg-emerald-950/30 text-emerald-100';
+    ? `border-cyan-700 bg-cyan-950/30 ${themeMode === 'light' ? 'text-slate-900' : 'text-cyan-100'}`
+    : `border-emerald-700 bg-emerald-950/30 ${themeMode === 'light' ? 'text-slate-900' : 'text-emerald-100'}`;
   const optimizerActivePhrase = optimizerPhraseCycle[optimizerPhraseIndex] ?? 'Optimizing your plan...';
   const activeInfo = activeInfoKey ? FIELD_INFO[activeInfoKey] : null;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className={`min-h-screen ${themeMode === 'light' ? 'theme-light bg-slate-100 text-slate-900' : 'bg-slate-950 text-slate-100'}`}>
       <div className="mx-auto max-w-[1550px] p-4 md:p-6">
         <header className="mb-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-          <h1 className="text-2xl font-semibold tracking-tight">Wealth Trajectory Planner</h1>
-          <p className="mt-2 text-sm text-slate-300">
-            Monthly simulation with manual debt payments, growth buckets, and scheduled events.
-          </p>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h1 className="text-2xl font-semibold tracking-tight">Wealth Trajectory Planner</h1>
+              <p className="mt-2 text-sm text-slate-300">
+                Monthly simulation with manual debt payments, growth buckets, and scheduled events.
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Toggle Theme"
+              className="rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-1.5 text-sm text-slate-100 hover:bg-slate-800"
+              onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            >
+              {themeMode === 'dark' ? 'Light Mode' : 'Dark Mode'}
+            </button>
+          </div>
         </header>
 
         {visibleWarnings.length > 0 ? (
@@ -1676,6 +1701,21 @@ function App() {
                   const isDropTarget = dropTargetAccountId === account.id && draggedAccountId !== account.id;
                   const minAmountLabel = account.type === 'debt' ? 'Min Payment' : 'Min Contribution';
                   const typeBadgeClass = accountTypeBadgeClass[account.type];
+                  const isDisabledAccount = !account.enabled;
+                  const rowLabelClass = `text-xs uppercase tracking-wide ${
+                    isDisabledAccount ? 'text-slate-500' : 'text-slate-400'
+                  }`;
+                  const rowInputClass = `mt-1 w-full rounded-lg border px-2 py-2 text-sm ${
+                    isDisabledAccount
+                      ? 'border-slate-700 bg-slate-900/50 text-slate-400'
+                      : 'border-slate-700 bg-slate-950 text-slate-100'
+                  }`;
+                  const rowActionButtonClass = `rounded-lg bg-transparent px-2 py-2 text-sm ${
+                    isDisabledAccount ? 'text-slate-500 hover:text-slate-300' : 'text-slate-300 hover:text-slate-100'
+                  }`;
+                  const rowMenuButtonClass = `rounded-lg bg-transparent px-3 pb-3 text-center text-sm ${
+                    isDisabledAccount ? 'text-slate-500 hover:text-slate-300' : 'text-slate-300 hover:text-slate-100'
+                  }`;
 
                   return (
                     <div
@@ -1685,9 +1725,11 @@ function App() {
                       onDragLeave={() => onDragLeave(account.id)}
                       onDrop={(event) => onDrop(event, account.id)}
                       className={`rounded-xl border p-2 transition-colors ${
-                        isDropTarget ? 'border-cyan-400 bg-cyan-950/20' : 'border-slate-800 bg-slate-950/60'
-                      } ${
-                        account.enabled ? '' : 'opacity-60 saturate-50'
+                        isDropTarget
+                          ? 'border-cyan-400 bg-cyan-950/20'
+                          : account.enabled
+                            ? 'border-slate-800 bg-slate-950/60'
+                            : 'border-slate-800 bg-slate-950/15'
                       }`}
                     >
                       <div className="grid min-w-[1120px] grid-cols-[auto_minmax(180px,1fr)_150px_120px_150px_150px_auto] items-end gap-2">
@@ -1697,11 +1739,11 @@ function App() {
                           draggable
                           onDragStart={(event) => onDragStart(event, account.id)}
                           onDragEnd={onDragEnd}
-                          className="rounded-lg px-2 py-2 text-sm text-slate-300 hover:bg-slate-800"
+                          className={rowActionButtonClass}
                         >
                           ::
                         </button>
-                        <label className="text-xs uppercase tracking-wide text-slate-400">
+                        <label className={rowLabelClass}>
                           <span className="flex items-start justify-between gap-2">
                             <span className="flex items-center gap-2">
                               <span>Name</span>
@@ -1722,19 +1764,19 @@ function App() {
                           </span>
                           <input
                             aria-label={`Account Name ${account.id}`}
-                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"
+                            className={rowInputClass}
                             value={account.name}
                             onChange={(event) => updateAccount(account.id, (prev) => ({ ...prev, name: event.target.value }))}
                           />
                         </label>
-                        <label className="text-xs uppercase tracking-wide text-slate-400">
+                        <label className={rowLabelClass}>
                           <span className="flex items-start justify-between gap-2">
                             <span>Starting Balance</span>
                             <InfoButton onClick={() => openInfo('account_starting_balance')} ariaLabel="Starting Balance info" />
                           </span>
                           <input
                             aria-label={`Starting Balance ${account.id}`}
-                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"
+                            className={rowInputClass}
                             type="number"
                             step="1"
                             value={account.startingBalance}
@@ -1743,14 +1785,14 @@ function App() {
                             }
                           />
                         </label>
-                        <label className="text-xs uppercase tracking-wide text-slate-400">
+                        <label className={rowLabelClass}>
                           <span className="flex items-start justify-between gap-2">
                             <span>Annual Rate %</span>
                             <InfoButton onClick={() => openInfo('account_annual_rate')} ariaLabel="Annual Rate info" />
                           </span>
                           <input
                             aria-label={`Annual Rate ${account.id}`}
-                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"
+                            className={rowInputClass}
                             type="number"
                             step="1"
                             value={account.annualRatePct}
@@ -1759,14 +1801,14 @@ function App() {
                             }
                           />
                         </label>
-                        <label className="text-xs uppercase tracking-wide text-slate-400">
+                        <label className={rowLabelClass}>
                           <span className="flex items-start justify-between gap-2">
                             <span>Monthly Amount</span>
                             <InfoButton onClick={() => openInfo('account_monthly_amount')} ariaLabel="Monthly Amount info" />
                           </span>
                           <input
                             aria-label={`Monthly Amount ${account.id}`}
-                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"
+                            className={rowInputClass}
                             type="number"
                             step="1"
                             value={amount}
@@ -1775,14 +1817,14 @@ function App() {
                             }
                           />
                         </label>
-                        <label className="text-xs uppercase tracking-wide text-slate-400">
+                        <label className={rowLabelClass}>
                           <span className="flex items-start justify-between gap-2">
                             <span>{minAmountLabel}</span>
                             <InfoButton onClick={() => openInfo('account_min_amount')} ariaLabel={`${minAmountLabel} info`} />
                           </span>
                           <input
                             aria-label={`${minAmountLabel} Inline ${account.id}`}
-                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                            className={`${rowInputClass} disabled:cursor-not-allowed disabled:opacity-40`}
                             type="number"
                             min={0}
                             step="1"
@@ -1805,7 +1847,7 @@ function App() {
                               menuButtonRefs.current[account.id] = node;
                             }}
                             onClick={() => toggleAccountMenu(account.id)}
-                            className="rounded-lg border border-slate-700 px-3 pb-3 text-center text-sm text-slate-300 hover:bg-slate-800"
+                            className={rowMenuButtonClass}
                           >
                             <span className="flex flex-col items-center leading-[0.45rem]">
                               <span>.</span>
@@ -2513,7 +2555,7 @@ function InfoButton({ onClick, ariaLabel }: InfoButtonProps) {
       type="button"
       aria-label="Open info"
       title={ariaLabel}
-      className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-cyan-700/70 bg-cyan-950/30 text-[8px] font-semibold text-cyan-200 hover:bg-cyan-900/40"
+      className="info-button inline-flex h-4 w-4 items-center justify-center rounded-full border border-cyan-700/70 bg-cyan-950/30 text-[8px] font-semibold text-cyan-200 hover:bg-cyan-900/40"
       onClick={onClick}
     >
       i
