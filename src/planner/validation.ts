@@ -12,7 +12,6 @@ export const validatePlannerState = (state: PlannerState): string[] => {
     ['Consumables value', state.consumablesValue],
     ['Bills monthly', state.billsMonthly],
     ['Tithing percent', state.tithingPct],
-    ['Bucket value', state.bucketValue],
   ];
 
   if (state.optimizerSettings) {
@@ -36,10 +35,6 @@ export const validatePlannerState = (state: PlannerState): string[] => {
 
   if (state.consumablesMode === 'percent_income' && (state.consumablesValue < 0 || state.consumablesValue > 100)) {
     warnings.push('Consumables percent should be between 0 and 100.');
-  }
-
-  if (state.bucketMode === 'percent_income' && (state.bucketValue < 0 || state.bucketValue > 100)) {
-    warnings.push('Bucket percent of income should be between 0 and 100.');
   }
 
   for (const account of state.accounts) {

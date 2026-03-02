@@ -14,9 +14,11 @@ The planner currently supports:
 - Monthly projection engine across a year-based horizon.
 - End-balance cards with account selection filtering for detailed monthly table/metrics.
 - Fixed inflation at 5% in calculations (`annualInflationRatePct` remains in state for compatibility but is ignored by engine).
-- Cash-flow inputs with `$ / %` segmented toggles for:
-  - consumables
-  - growth bucket
+- Cash-flow inputs with `$ / %` segmented toggle for consumables.
+- Read-only allocation cards in Cash Flow section:
+  - Mortgage Amount
+  - Asset Contributions
+  - Left For Snowball
 - Mode toggle conversion based on current monthly income.
 - Compact one-line account rows with:
   - drag handle reordering
@@ -30,7 +32,7 @@ The planner currently supports:
   - snowball opt-in
   - move up/down
   - delete
-- Snowballing logic using growth bucket as pool and processing accounts in list order.
+- Snowballing logic uses a capped leftover pool (initial affordability cap) and processes debt accounts in list order.
 - Scheduled events (monthly/yearly/one-time) with account-level credit/debit effects.
 - Warning deduplication and debt-zero warning noise reduction.
 - Hybrid optimizer workflow:
@@ -42,8 +44,8 @@ The planner currently supports:
   - cancel restores pre-optimize snapshot
   - apply + single-snapshot undo
   - optimize modal with fixed 7.5-second countdown/progress bar and 3 phrase slots (2.5s each)
-- Debt optimizer floor:
-  - per-debt `optimizerMinPaymentMonthly` used as optimizer payment floor
+- Optimizer floor:
+  - per-account `optimizerMinPaymentMonthly` used as optimizer monthly amount floor
   - real projection does not automatically apply optimizer floor as baseline payment
 - Persistence:
   - debounced localStorage autosave
@@ -82,12 +84,9 @@ The planner currently supports:
   - debt balance reduction uses amortized scheduled P&I plus any extra principal
   - escrow does not reduce principal.
 
-### Growth Bucket + Snowball
+### Leftover Pool + Snowball
 
-- Growth bucket sets desired dynamic pool each month:
-  - `amount`: fixed dollar target
-  - `percent_income`: `income * percent`
-- Dynamic pool is residual-capped (`<= residualBeforeDynamic`, never below zero).
+- Dynamic pool is derived from leftover cash flow and capped by monthly residual (`<= residualBeforeDynamic`, never below zero).
 - If account `snowballEnabled`:
   - it draws from pool in account list order
   - debt at zero is skipped
@@ -113,6 +112,7 @@ The planner currently supports:
 
 - Keep persisted schema backward compatible wherever possible.
 - Continue normalizing legacy `bucketMode: percent_residual -> percent_income`.
+- `bucketMode` and `bucketValue` remain persisted for compatibility but are no longer user-driven inputs in current UI/engine flow.
 - Keep `annualInflationRatePct` on state type/storage payload unless a versioned migration is explicitly introduced.
 - Keep `optimizerSettings` persisted and normalized with safe defaults.
 - Keep `optimizerMinPaymentMonthly` optional on accounts and normalize to `>= 0` or `undefined`.

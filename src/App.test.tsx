@@ -67,11 +67,10 @@ describe('App', () => {
     expect(screen.queryByRole('heading', { name: /Global Assumptions/i })).not.toBeInTheDocument();
   });
 
-  it('converts consumables and growth bucket values when mode toggles between $ and %', async () => {
+  it('converts consumables values when mode toggles between $ and %', async () => {
     const state = baseState();
     state.incomeMonthly = 10000;
     state.consumablesValue = 2000;
-    state.bucketValue = 500;
     state.accounts = [
       {
         id: 'alpha',
@@ -96,23 +95,15 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: 'Consumables Dollars' }));
     expect(screen.getByLabelText('Consumables')).toHaveValue(2000);
-
-    await user.click(screen.getByRole('button', { name: 'Growth Bucket Percent' }));
-    expect(screen.getByLabelText('Growth Bucket')).toHaveValue(5);
-
-    await user.click(screen.getByRole('button', { name: 'Growth Bucket Dollars' }));
-    expect(screen.getByLabelText('Growth Bucket')).toHaveValue(500);
   });
 
-  it('auto-calculates consumables and growth bucket values from monthly income, tithing, and bills', async () => {
+  it('shows and updates mortgage, asset, and snowball allocation cards', async () => {
     const state = baseState();
     state.incomeMonthly = 10000;
     state.tithingPct = 10;
     state.billsMonthly = 2000;
     state.consumablesMode = 'amount';
     state.consumablesValue = 2000;
-    state.bucketMode = 'amount';
-    state.bucketValue = 500;
     state.accounts = [
       {
         id: 'alpha',
@@ -129,26 +120,18 @@ describe('App', () => {
     ];
     seedState(state);
 
-    const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: 'Consumables Auto-Calc' }));
-    expect(screen.getByLabelText('Consumables')).toHaveValue(6500);
+    expect(screen.getByTestId('month1-mortgage-amount')).toHaveTextContent('$0.00');
+    expect(screen.getByTestId('month1-asset-contributions')).toHaveTextContent('$0.00');
+    expect(screen.getByTestId('month1-left-for-snowball')).toHaveTextContent('$5,000.00');
 
     fireEvent.change(screen.getByLabelText('Consumables'), { target: { value: '3000' } });
-    await user.click(screen.getByRole('button', { name: 'Growth Bucket Auto-Calc' }));
-    expect(screen.getByLabelText('Growth Bucket')).toHaveValue(4000);
+    expect(screen.getByTestId('month1-left-for-snowball')).toHaveTextContent('$4,000.00');
   });
 
-  it('floors auto-calc result to whole dollars', async () => {
+  it('removes auto-calc buttons from cash-flow value controls', () => {
     const state = baseState();
-    state.incomeMonthly = 10000.75;
-    state.tithingPct = 10;
-    state.billsMonthly = 2000.1;
-    state.consumablesMode = 'amount';
-    state.consumablesValue = 0;
-    state.bucketMode = 'amount';
-    state.bucketValue = 500.8;
     state.accounts = [
       {
         id: 'alpha',
@@ -165,11 +148,8 @@ describe('App', () => {
     ];
     seedState(state);
 
-    const user = userEvent.setup();
     render(<App />);
-
-    await user.click(screen.getByRole('button', { name: 'Consumables Auto-Calc' }));
-    expect(screen.getByLabelText('Consumables')).toHaveValue(6499);
+    expect(screen.queryByRole('button', { name: /Auto-Calc/i })).not.toBeInTheDocument();
   });
 
   it('rounds mode-switch conversions to hundredth percent and floored dollars', async () => {
@@ -638,7 +618,7 @@ describe('App', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    const floorInput = screen.getByLabelText('Min Payment Inline debt-a');
+    const floorInput = screen.getByLabelText('Min Amount Inline debt-a');
     expect(floorInput).toHaveValue(450);
 
     await user.clear(floorInput);
@@ -722,5 +702,35 @@ describe('App', () => {
     expect(screen.getByLabelText('Occurs After evt-1')).toBeInTheDocument();
     expect(screen.queryByLabelText('Start After evt-1')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Duration evt-1')).not.toBeInTheDocument();
+  });
+
+  it('shows snowball debug table when toggled in account metrics', async () => {
+    const state = baseState();
+    state.incomeMonthly = 2000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 500;
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 1000,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 200,
+        snowballEnabled: true,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(screen.queryByText('Snowball Debug (Monthly)')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: /Show Snowball Debug/i }));
+    expect(screen.getByText('Snowball Debug (Monthly)')).toBeInTheDocument();
+    expect(screen.getAllByText(/Debt A:/).length).toBeGreaterThan(0);
   });
 });

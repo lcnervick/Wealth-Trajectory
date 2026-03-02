@@ -205,26 +205,26 @@ describe('runProjection', () => {
       bucketValue,
       accounts: [
         {
-          id: 'bucket-1',
-          name: 'Bucket 1',
-          type: 'bucket',
-          startingBalance: 0,
+          id: 'debt-1',
+          name: 'Debt 1',
+          type: 'debt',
+          startingBalance: 1000,
           annualRatePct: 0,
           compoundingFrequency: 'monthly',
-          monthlyContribution: 50,
-          monthlyPayment: 0,
+          monthlyContribution: 0,
+          monthlyPayment: 50,
           snowballEnabled: true,
           enabled: true,
         },
         {
-          id: 'bucket-2',
-          name: 'Bucket 2',
-          type: 'bucket',
-          startingBalance: 0,
+          id: 'debt-2',
+          name: 'Debt 2',
+          type: 'debt',
+          startingBalance: 1000,
           annualRatePct: 0,
           compoundingFrequency: 'monthly',
-          monthlyContribution: 50,
-          monthlyPayment: 0,
+          monthlyContribution: 0,
+          monthlyPayment: 50,
           snowballEnabled: true,
           enabled: true,
         },
@@ -234,10 +234,10 @@ describe('runProjection', () => {
     const percentResult = runProjection(buildState('percent_income', 50), { startDate });
     const amountResult = runProjection(buildState('amount', 300), { startDate });
 
-    expect(percentResult.rowsByAccount['bucket-1'][0].contributionOrPayment).toBe(50);
-    expect(percentResult.rowsByAccount['bucket-2'][0].contributionOrPayment).toBe(50);
-    expect(amountResult.rowsByAccount['bucket-1'][0].contributionOrPayment).toBe(50);
-    expect(amountResult.rowsByAccount['bucket-2'][0].contributionOrPayment).toBe(50);
+    expect(percentResult.rowsByAccount['debt-1'][0].contributionOrPayment).toBe(-50);
+    expect(percentResult.rowsByAccount['debt-2'][0].contributionOrPayment).toBe(-50);
+    expect(amountResult.rowsByAccount['debt-1'][0].contributionOrPayment).toBe(-50);
+    expect(amountResult.rowsByAccount['debt-2'][0].contributionOrPayment).toBe(-50);
   });
 
   it('calculates inflation-adjusted balances using fixed 5% inflation', () => {
@@ -348,7 +348,7 @@ describe('runProjection', () => {
     expect(final.interestDelta).toBeCloseTo(result.rowsByAccount['asset-daily'][11].startBalance * monthlyEquivalentFor31Days, 6);
   });
 
-  it('allocates growth bucket snowball sequentially by account order', () => {
+  it('allocates leftover-pool snowball sequentially by account order', () => {
     const state = baseState();
     state.incomeMonthly = 1000;
     state.bucketMode = 'amount';
@@ -395,9 +395,9 @@ describe('runProjection', () => {
     const result = runProjection(state, { startDate });
 
     expect(result.rowsByAccount['debt-a'][0].contributionOrPayment).toBe(-100);
-    expect(result.rowsByAccount['debt-b'][0].contributionOrPayment).toBe(-200);
+    expect(result.rowsByAccount['debt-b'][0].contributionOrPayment).toBe(-250);
     expect(result.rowsByAccount['debt-c'][0].contributionOrPayment).toBe(-100);
-    expect(result.cashFlow[0].residualAllocated).toBe(300);
+    expect(result.cashFlow[0].residualAllocated).toBe(350);
   });
 
   it('reuses remaining snowball amount when debt balance is below monthly amount', () => {
@@ -435,8 +435,8 @@ describe('runProjection', () => {
     const result = runProjection(state, { startDate });
 
     expect(result.rowsByAccount['debt-a'][0].contributionOrPayment).toBe(-60);
-    expect(result.rowsByAccount['debt-b'][0].contributionOrPayment).toBe(-240);
-    expect(result.cashFlow[0].residualAllocated).toBe(300);
+    expect(result.rowsByAccount['debt-b'][0].contributionOrPayment).toBe(-250);
+    expect(result.cashFlow[0].residualAllocated).toBe(310);
   });
 
   it('pays off accrued debt interest in final snowball payment without trickle', () => {
@@ -477,8 +477,8 @@ describe('runProjection', () => {
 
     expect(debtARow.endBalance).toBeCloseTo(0, 8);
     expect(debtARow.contributionOrPayment).toBeCloseTo(-(100 + debtARow.interestDelta), 8);
-    expect(debtBRow.contributionOrPayment).toBeCloseTo(-(200 - (100 + debtARow.interestDelta)), 8);
-    expect(result.cashFlow[0].residualAllocated).toBeCloseTo(200, 8);
+    expect(debtBRow.contributionOrPayment).toBeCloseTo(-150, 8);
+    expect(result.cashFlow[0].residualAllocated).toBeCloseTo((100 + debtARow.interestDelta) + 150, 8);
   });
 
   it('keeps snowball pool sequential and does not apply optimizer minimum as projection baseline', () => {
@@ -516,7 +516,231 @@ describe('runProjection', () => {
 
     const result = runProjection(state, { startDate });
 
-    expect(result.rowsByAccount.heloc[0]?.contributionOrPayment).toBe(-500);
-    expect(result.cashFlow[0]?.residualAllocated).toBe(500);
+    expect(result.rowsByAccount.heloc[0]?.contributionOrPayment).toBe(-1500);
+    expect(result.cashFlow[0]?.residualAllocated).toBe(1500);
+  });
+
+  it('prioritizes mortgage required payment first and rolls leftover snowball back into mortgage', () => {
+    const state = baseState();
+    state.incomeMonthly = 3000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 1000;
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 10000,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 400,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'mortgage-a',
+        name: 'Mortgage A',
+        type: 'debt',
+        startingBalance: 150000,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 500,
+        amortized: true,
+        amortizedStartDate: '2026-01-01',
+        originationAmount: 150000,
+        amortizationTermYears: 30,
+        escrowMonthly: 0,
+        snowballEnabled: true,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+    const debtARow = result.rowsByAccount['debt-a'][0];
+    const mortgageRow = result.rowsByAccount['mortgage-a'][0];
+
+    expect(debtARow.contributionOrPayment).toBe(-400);
+    expect(mortgageRow.contributionOrPayment).toBe(-2600);
+    expect(result.cashFlow[0]?.residualAllocated).toBe(3000);
+  });
+
+  it('uses configured mortgage payment (minus escrow) as snowball reservation baseline', () => {
+    const state = baseState();
+    state.incomeMonthly = 5000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 3000;
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 10000,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 2000,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'mortgage-a',
+        name: 'Mortgage A',
+        type: 'debt',
+        startingBalance: 275000,
+        annualRatePct: 6.5,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 2300,
+        amortized: true,
+        amortizedStartDate: '2026-01-01',
+        escrowMonthly: 600,
+        originationAmount: 275000,
+        amortizationTermYears: 30,
+        snowballEnabled: true,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+
+    // Mortgage reserves configured P&I (2300 - 600 = 1700) first, then remainder flows by list order.
+    expect(result.rowsByAccount['mortgage-a'][0]?.contributionOrPayment).toBeCloseTo(-2400, 8);
+    expect(result.rowsByAccount['debt-a'][0]?.contributionOrPayment).toBeCloseTo(-2000, 8);
+    expect(result.cashFlow[0]?.residualAllocated).toBe(4400);
+  });
+
+  it('keeps non-mortgage snowball accounts pinned to remaining pool targets without month-over-month creep', () => {
+    const state = baseState();
+    state.incomeMonthly = 10000;
+    state.bucketMode = 'amount';
+    state.bucketValue = 4300;
+    state.accounts = [
+      {
+        id: 'asset-a',
+        name: 'Asset A',
+        type: 'asset',
+        startingBalance: 0,
+        annualRatePct: 10,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 450,
+        monthlyPayment: 0,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 50000,
+        annualRatePct: 8,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 2000,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'debt-b',
+        name: 'Debt B',
+        type: 'debt',
+        startingBalance: 50000,
+        annualRatePct: 8,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 2000,
+        snowballEnabled: true,
+        enabled: true,
+      },
+      {
+        id: 'mortgage-a',
+        name: 'Mortgage A',
+        type: 'debt',
+        startingBalance: 275000,
+        annualRatePct: 6.5,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 2300,
+        amortized: true,
+        amortizedStartDate: '2026-01-01',
+        escrowMonthly: 0,
+        originationAmount: 275000,
+        amortizationTermYears: 30,
+        snowballEnabled: true,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+
+    expect(result.rowsByAccount['asset-a'][0]?.contributionOrPayment).toBeCloseTo(450, 8);
+    expect(result.rowsByAccount['debt-a'][0]?.contributionOrPayment).toBeCloseTo(-2000, 8);
+    expect(result.rowsByAccount['debt-a'][1]?.contributionOrPayment).toBeCloseTo(-2000, 8);
+    expect(result.rowsByAccount['debt-a'][2]?.contributionOrPayment).toBeCloseTo(-2000, 8);
+    expect(result.rowsByAccount['debt-b'][0]?.contributionOrPayment).toBeCloseTo(-2000, 8);
+    expect(result.snowballDebug[0]?.desiredPool).toBeCloseTo(9550, 8);
+    expect(result.snowballDebug[0]?.allocationsByAccountId['debt-a']).toBeCloseTo(2000, 8);
+  });
+
+  it('keeps leftover pool cap fixed to month-1 affordability even when income grows', () => {
+    const state = baseState();
+    state.projectionYears = 2;
+    state.incomeMonthly = 1000;
+    state.incomeAnnualGrowthPct = 12;
+    state.bucketMode = 'percent_income';
+    state.bucketValue = 50;
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 50000,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 1000,
+        snowballEnabled: true,
+        enabled: true,
+      },
+    ];
+
+    const result = runProjection(state, { startDate });
+
+    expect(result.cashFlow[0]?.residualAllocated).toBeCloseTo(1000, 8);
+    expect(result.cashFlow[11]?.residualAllocated).toBeCloseTo(1000, 8);
+    expect(result.cashFlow[23]?.residualAllocated).toBeCloseTo(1000, 8);
+  });
+
+  it('locks leftover-pool allocation cap to month-1 affordability so income growth does not increase it', () => {
+    const state = baseState();
+    state.projectionYears = 2;
+    state.incomeMonthly = 2000;
+    state.incomeAnnualGrowthPct = 24;
+    state.billsMonthly = 800;
+    state.consumablesMode = 'amount';
+    state.consumablesValue = 200;
+    state.bucketMode = 'amount';
+    state.bucketValue = 1500;
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 50000,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 1200,
+        snowballEnabled: true,
+        enabled: true,
+      },
+    ];
+
+    // Month-1 residual is 1000, so bucket allocation is capped at 1000 and remains capped there.
+    const result = runProjection(state, { startDate });
+    expect(result.cashFlow[0]?.residualAllocated).toBeCloseTo(1000, 8);
+    expect(result.cashFlow[11]?.residualAllocated).toBeCloseTo(1000, 8);
+    expect(result.cashFlow[23]?.residualAllocated).toBeCloseTo(1000, 8);
   });
 });

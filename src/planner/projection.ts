@@ -6,6 +6,7 @@ import type {
   ProjectionResult,
   ProjectionRow,
   ScheduledEvent,
+  SnowballDebugSnapshot,
 } from './types';
 
 const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max);
@@ -189,6 +190,56 @@ export interface ProjectionOptions {
 
 const FIXED_ANNUAL_INFLATION_PCT = 5;
 
+interface MonthlyCashFlowBase {
+  income: number;
+  consumables: number;
+  bills: number;
+  tithing: number;
+  availableBeforeAccounts: number;
+}
+
+const buildMonthlyCashFlowBase = (
+  state: PlannerState,
+  monthIndex: number,
+  monthlyIncomeGrowth: number,
+): MonthlyCashFlowBase => {
+  const income = state.incomeMonthly * Math.pow(1 + monthlyIncomeGrowth, monthIndex);
+  const consumables =
+    state.consumablesMode === 'amount' ? state.consumablesValue : income * (state.consumablesValue / 100);
+  const bills = state.billsMonthly;
+  const tithing = income * (state.tithingPct / 100);
+
+  return {
+    income,
+    consumables,
+    bills,
+    tithing,
+    availableBeforeAccounts: income - consumables - bills - tithing,
+  };
+};
+
+export interface LeftoverMoneyInfo {
+  income: number;
+  consumables: number;
+  bills: number;
+  tithing: number;
+  leftoverBeforeAccounts: number;
+}
+
+export const getLeftoverMoneyInfo = (state: PlannerState, monthIndex = 0): LeftoverMoneyInfo => {
+  const safeMonthIndex = Math.max(0, Math.round(monthIndex));
+  const monthlyIncomeGrowth = annualPctToMonthlyRate(state.incomeAnnualGrowthPct);
+  const base = buildMonthlyCashFlowBase(state, safeMonthIndex, monthlyIncomeGrowth);
+
+  return {
+    income: base.income,
+    consumables: base.consumables,
+    bills: base.bills,
+    tithing: base.tithing,
+    leftoverBeforeAccounts: base.availableBeforeAccounts,
+  };
+};
+
 export const runProjection = (state: PlannerState, options?: ProjectionOptions): ProjectionResult => {
   const horizonMonths = Math.max(1, Math.round(state.projectionYears * 12));
   const startDate = options?.startDate ?? new Date(new Date().getFullYear(), new Date().getMonth(), 1);
@@ -196,6 +247,7 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
   const monthlyIncomeGrowth = annualPctToMonthlyRate(state.incomeAnnualGrowthPct);
   const warnings = new Set<string>();
   const debtZeroWarningAccounts = new Set<string>();
+  const isDebtSnowballAccount = (account: Account): boolean => account.type === 'debt' && account.snowballEnabled;
 
   const enabledAccounts = state.accounts.filter((account) => account.enabled);
   const amortizationPlans = buildAmortizationPlans(enabledAccounts, startDate, warnings);
@@ -247,6 +299,19 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
   };
   const plannedDebtAppliedPaymentForMonth = (account: Account, monthIndex: number): number =>
     Math.max(0, plannedDebtCashOutForMonth(account, monthIndex) - plannedDebtEscrowForMonth(account, monthIndex));
+  const configuredDebtAppliedPaymentForSnowball = (account: Account, monthIndex: number): number => {
+    if (account.type !== 'debt') {
+      return 0;
+    }
+
+    if (account.amortized && !isAmortizedActiveForMonth(account, monthIndex)) {
+      return 0;
+    }
+
+    const cashOut = Math.max(0, account.monthlyPayment);
+    const escrow = account.amortized ? Math.min(cashOut, Math.max(0, account.escrowMonthly ?? 0)) : 0;
+    return Math.max(0, cashOut - escrow);
+  };
   const scheduledPiForMonth = (account: Account, monthIndex: number): number => {
     const amortizationPlan = amortizationPlans.get(account.id);
     if (!amortizationPlan) {
@@ -267,6 +332,7 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
   };
   const rowsByAccount: Record<string, ProjectionRow[]> = {};
   const balances = new Map<string, number>();
+  const snowballDebug: SnowballDebugSnapshot[] = [];
 
   for (const account of enabledAccounts) {
     rowsByAccount[account.id] = [];
@@ -277,17 +343,43 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
     uniqueWarning(warnings, 'No enabled accounts found. Enable at least one account to run a projection.');
   }
 
+  const accountFundingBeforeSnowballForMonth = (monthIndex: number): {
+    nonSnowballDebtPayments: number;
+    snowballDebtEscrowPayments: number;
+    nonSnowballFixedContributions: number;
+    requiredBeforeSnowball: number;
+  } => {
+    const nonSnowballDebtPayments = enabledAccounts
+      .filter((account) => account.type === 'debt' && !isDebtSnowballAccount(account))
+      .reduce((sum, account) => sum + plannedDebtCashOutForMonth(account, monthIndex), 0);
+    const snowballDebtEscrowPayments = enabledAccounts
+      .filter((account) => isDebtSnowballAccount(account))
+      .reduce((sum, account) => sum + plannedDebtEscrowForMonth(account, monthIndex), 0);
+    const nonSnowballFixedContributions = enabledAccounts
+      .filter((account) => account.type !== 'debt')
+      .reduce((sum, account) => sum + Math.max(0, account.monthlyContribution), 0);
+
+    return {
+      nonSnowballDebtPayments,
+      snowballDebtEscrowPayments,
+      nonSnowballFixedContributions,
+      requiredBeforeSnowball: nonSnowballDebtPayments + snowballDebtEscrowPayments + nonSnowballFixedContributions,
+    };
+  };
+
+  const baseCashFlow = buildMonthlyCashFlowBase(state, 0, monthlyIncomeGrowth);
+  const baseAccountFunding = accountFundingBeforeSnowballForMonth(0);
+  const baseResidualBeforeDynamic = baseCashFlow.availableBeforeAccounts - baseAccountFunding.requiredBeforeSnowball;
+  const lockedSnowballPoolCap = Math.max(0, baseResidualBeforeDynamic);
+
   const cashFlow: CashFlowSnapshot[] = [];
 
   for (let monthIndex = 0; monthIndex < horizonMonths; monthIndex += 1) {
     const monthDate = addMonths(startDate, monthIndex);
     const dateLabel = monthLabel(monthDate);
 
-    const income = state.incomeMonthly * Math.pow(1 + monthlyIncomeGrowth, monthIndex);
-    const consumables =
-      state.consumablesMode === 'amount' ? state.consumablesValue : income * (state.consumablesValue / 100);
-    const bills = state.billsMonthly;
-    const tithing = income * (state.tithingPct / 100);
+    const monthCashFlow = buildMonthlyCashFlowBase(state, monthIndex, monthlyIncomeGrowth);
+    const { income, consumables, bills, tithing } = monthCashFlow;
     const eventDeltaByAccount = new Map<string, number>();
 
     for (const account of enabledAccounts) {
@@ -306,50 +398,33 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
       eventDeltaByAccount.set(account.id, eventDelta);
     }
 
-    const nonSnowballDebtPayments = enabledAccounts
-      .filter((account) => account.type === 'debt' && !account.snowballEnabled)
-      .reduce((sum, account) => sum + plannedDebtCashOutForMonth(account, monthIndex), 0);
-    const snowballDebtEscrowPayments = enabledAccounts
-      .filter((account) => account.type === 'debt' && account.snowballEnabled)
-      .reduce((sum, account) => sum + plannedDebtEscrowForMonth(account, monthIndex), 0);
-
-    const nonSnowballFixedContributions = enabledAccounts
-      .filter((account) => account.type !== 'debt' && !account.snowballEnabled)
-      .reduce((sum, account) => sum + Math.max(0, account.monthlyContribution), 0);
-
-    const residualBeforeDynamic =
-      income -
-      consumables -
-      bills -
-      tithing -
-      nonSnowballDebtPayments -
-      snowballDebtEscrowPayments -
-      nonSnowballFixedContributions;
+    const monthAccountFunding = accountFundingBeforeSnowballForMonth(monthIndex);
+    const { requiredBeforeSnowball } = monthAccountFunding;
+    const residualBeforeDynamic = monthCashFlow.availableBeforeAccounts - requiredBeforeSnowball;
 
     if (residualBeforeDynamic < 0) {
       uniqueWarning(
         warnings,
-        `Negative residual cash flow starts at ${dateLabel}. Dynamic bucket allocation is skipped while residual is negative.`,
+        `Negative residual cash flow starts at ${dateLabel}. Dynamic debt-pool allocation is skipped while residual is negative.`,
       );
     }
 
     let desiredSnowballPool = 0;
 
     if (residualBeforeDynamic > 0) {
-      if (state.bucketMode === 'percent_income') {
-        desiredSnowballPool = income * (clamp(state.bucketValue, 0, 100) / 100);
-      } else {
-        desiredSnowballPool = Math.max(0, state.bucketValue);
-      }
-
-      desiredSnowballPool = Math.min(desiredSnowballPool, residualBeforeDynamic);
+      desiredSnowballPool = Math.min(lockedSnowballPoolCap, residualBeforeDynamic);
     }
 
     const snowballAllocationByAccount = new Map<string, number>();
+    const snowballTargetByAccount = new Map<string, number>();
+    const snowballCapacityByAccount = new Map<string, number>();
+    const debtDueBeforePaymentByAccount = new Map<string, number>();
     let remainingSnowballPool = desiredSnowballPool;
+    let mortgageReserved = 0;
+    let mortgageExtra = 0;
 
     for (const account of enabledAccounts) {
-      if (!account.snowballEnabled || remainingSnowballPool <= 0) {
+      if (!isDebtSnowballAccount(account)) {
         continue;
       }
 
@@ -359,10 +434,7 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
         continue;
       }
 
-      const plannedMonthlyAmount =
-        account.type === 'debt'
-          ? plannedDebtAppliedPaymentForMonth(account, monthIndex)
-          : Math.max(0, account.monthlyContribution);
+      const plannedMonthlyAmount = configuredDebtAppliedPaymentForSnowball(account, monthIndex);
       const plannedDynamicAmount = plannedMonthlyAmount;
 
       if (plannedDynamicAmount <= 0) {
@@ -376,10 +448,26 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
         const interestDelta = startBalance * monthlyRate;
         const eventDelta = eventDeltaByAccount.get(account.id) ?? 0;
         const debtDueBeforePayment = Math.max(0, startBalance + interestDelta + eventDelta);
+        debtDueBeforePaymentByAccount.set(account.id, debtDueBeforePayment);
         maxFundableAmount = Math.min(plannedDynamicAmount, debtDueBeforePayment);
       }
 
-      const fundedAmount = Math.min(maxFundableAmount, remainingSnowballPool);
+      snowballTargetByAccount.set(account.id, plannedDynamicAmount);
+      snowballCapacityByAccount.set(account.id, Math.max(0, maxFundableAmount));
+    }
+
+    // Mortgages reserve their required payment first, regardless of list position.
+    for (const account of enabledAccounts) {
+      if (!isDebtSnowballAccount(account) || !account.amortized || remainingSnowballPool <= 0) {
+        continue;
+      }
+
+      const targetAmount = snowballTargetByAccount.get(account.id) ?? 0;
+      if (targetAmount <= 0) {
+        continue;
+      }
+
+      const fundedAmount = Math.min(targetAmount, remainingSnowballPool);
 
       if (fundedAmount <= 0) {
         continue;
@@ -387,6 +475,60 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
 
       snowballAllocationByAccount.set(account.id, fundedAmount);
       remainingSnowballPool -= fundedAmount;
+      mortgageReserved += fundedAmount;
+    }
+
+    // Then continue standard snowball allocation order for non-mortgage accounts.
+    for (const account of enabledAccounts) {
+      if (!isDebtSnowballAccount(account) || remainingSnowballPool <= 0) {
+        continue;
+      }
+
+      if (account.amortized) {
+        continue;
+      }
+
+      const targetAmount = snowballTargetByAccount.get(account.id) ?? 0;
+      const capacityAmount = snowballCapacityByAccount.get(account.id) ?? 0;
+      if (targetAmount <= 0 || capacityAmount <= 0) {
+        continue;
+      }
+
+      const fundedAmount = Math.min(capacityAmount, remainingSnowballPool);
+      if (fundedAmount <= 0) {
+        continue;
+      }
+
+      const currentAllocation = snowballAllocationByAccount.get(account.id) ?? 0;
+      snowballAllocationByAccount.set(account.id, currentAllocation + fundedAmount);
+      remainingSnowballPool -= fundedAmount;
+    }
+
+    // Any leftover snowball dollars are rolled into mortgage extra principal.
+    for (const account of enabledAccounts) {
+      if (!isDebtSnowballAccount(account) || !account.amortized || remainingSnowballPool <= 0) {
+        continue;
+      }
+
+      const startBalance = balances.get(account.id) ?? account.startingBalance;
+      if (startBalance <= 0) {
+        continue;
+      }
+
+      const currentAllocation = snowballAllocationByAccount.get(account.id) ?? 0;
+      const debtDueBeforePayment =
+        debtDueBeforePaymentByAccount.get(account.id) ??
+        Math.max(0, startBalance + startBalance * accountMonthlyRate(account, monthDate) + (eventDeltaByAccount.get(account.id) ?? 0));
+      const additionalCapacity = Math.max(0, debtDueBeforePayment - currentAllocation);
+
+      if (additionalCapacity <= 0) {
+        continue;
+      }
+
+      const additionalAmount = Math.min(additionalCapacity, remainingSnowballPool);
+      snowballAllocationByAccount.set(account.id, currentAllocation + additionalAmount);
+      remainingSnowballPool -= additionalAmount;
+      mortgageExtra += additionalAmount;
     }
 
     const residualAllocated = desiredSnowballPool - remainingSnowballPool;
@@ -402,18 +544,9 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
           ? plannedDebtAppliedPaymentForMonth(account, monthIndex)
           : Math.max(0, account.monthlyContribution);
       const fundedMonthlyAmount =
-        account.snowballEnabled ? (snowballAllocationByAccount.get(account.id) ?? 0) : plannedMonthlyAmount;
+        isDebtSnowballAccount(account) ? (snowballAllocationByAccount.get(account.id) ?? 0) : plannedMonthlyAmount;
       const fixedAmount = account.type === 'debt' ? -fundedMonthlyAmount : fundedMonthlyAmount;
       const baseContribution = fixedAmount;
-
-      if (account.type === 'debt') {
-        const debtCashOut = account.snowballEnabled
-          ? fundedMonthlyAmount + plannedDebtEscrowForMonth(account, monthIndex)
-          : plannedDebtCashOutForMonth(account, monthIndex);
-        debtPayments += debtCashOut;
-      } else {
-        fixedContributions += fundedMonthlyAmount;
-      }
 
       const eventDelta = eventDeltaByAccount.get(account.id) ?? 0;
 
@@ -465,7 +598,36 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
 
       rowsByAccount[account.id].push(row);
       balances.set(account.id, endBalance);
+
+      if (account.type === 'debt') {
+        debtPayments += Math.max(0, -contributionOrPayment) + plannedDebtEscrowForMonth(account, monthIndex);
+      } else {
+        fixedContributions += Math.max(0, contributionOrPayment);
+      }
     }
+
+    const targetsByAccountId: Record<string, number> = {};
+    const allocationsByAccountId: Record<string, number> = {};
+    for (const account of enabledAccounts) {
+      if (!isDebtSnowballAccount(account)) {
+        continue;
+      }
+
+      targetsByAccountId[account.id] = snowballTargetByAccount.get(account.id) ?? 0;
+      allocationsByAccountId[account.id] = snowballAllocationByAccount.get(account.id) ?? 0;
+    }
+
+    snowballDebug.push({
+      monthIndex,
+      dateLabel,
+      desiredPool: desiredSnowballPool,
+      allocatedPool: residualAllocated,
+      remainingPool: remainingSnowballPool,
+      mortgageReserved,
+      mortgageExtra,
+      targetsByAccountId,
+      allocationsByAccountId,
+    });
 
     cashFlow.push({
       monthIndex,
@@ -485,6 +647,7 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
   return {
     rowsByAccount,
     cashFlow,
+    snowballDebug,
     warnings: [...warnings],
     horizonMonths,
     accounts: enabledAccounts,

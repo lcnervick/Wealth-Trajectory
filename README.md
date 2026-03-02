@@ -29,7 +29,7 @@ This is a planning tool, not tax/legal/investment advice.
 - Optional amortized-loan escrow field.
 - Optional amortization origination + term fields.
 - Unified monthly amount field (mapped to payment for debts, contribution for non-debts).
-- Growth-bucket-driven snowballing for selected accounts.
+- Leftover-pool-driven snowballing for selected debt accounts.
 - Account row reordering (drag handle + move up/down actions).
 - Hybrid deep optimizer preview (`Debt Priority 0..100`) with apply + single-snapshot undo.
 - Scheduled events (`monthly`, `yearly`, `one_time`) for reimbursements/lump sums.
@@ -61,18 +61,25 @@ Configure:
 - `Monthly Bills`
 - `Tithing %`
 - `Consumables` value + mode toggle (`$` or `%`)
-- `Growth Bucket` value + mode toggle (`$` or `%`)
+- Read-only allocation cards:
+  - `Mortgage Amount`
+  - `Asset Contributions`
+  - `Left For Snowball`
 
 Mode toggles auto-convert the current value using monthly income at the time of switch.
 
 - `%` conversion is rounded to the nearest hundredth.
 - `$` conversion is floored to the nearest whole dollar.
 
-Each of those rows also has `Auto-Calc`, which sets the selected input to:
+Base leftover is calculated as:
 
-- `monthly income - tithing - monthly bills - other row dollar amount`
+- `monthly income - tithing - monthly bills - consumables`
 
-`Other row dollar amount` is always treated in dollars (converted from `%` when needed).
+The cards then show projection-derived usage:
+
+- Mortgage reserve/cash-out amount
+- Asset/bucket contribution total
+- Dynamic pool allocated to debt snowball
 
 ### 2) Configure Accounts
 
@@ -82,7 +89,8 @@ Each account row contains:
 - current balance
 - annual rate
 - monthly amount
-- optimizer min payment (debt rows)
+- min amount (all account rows)
+- badges for type, snowball, disabled status, and mortgage (when enabled)
 
 Open the vertical kebab menu for:
 
@@ -94,7 +102,7 @@ Open the vertical kebab menu for:
 - origination amount (shown when amortized is enabled)
 - term years (shown when amortized is enabled)
 - enabled toggle
-- snowball toggle
+- snowball toggle (debt only)
 - move up/down
 - delete
 
@@ -118,10 +126,10 @@ Optimizer details:
   - fast surrogate phase with aggregated growth pool
   - full-model split-back and local refinement before final candidate ranking
 - Only enabled accounts are changed; disabled accounts remain in place and unchanged.
-- Debt accounts support `Min Payment` to enforce a baseline payment:
+- Accounts support `Min Amount` to enforce an optimization baseline:
   - during optimization (floor constraint)
   - real projection uses configured monthly amounts + snowball pool math only
-  - You can set this inline on debt rows or in the account menu.
+  - Set this inline on the account row.
 - Optimizer amount moves use `$50` steps to keep runtime practical.
 - During optimize, the UI shows a modal overlay with:
   - a fixed 7.5-second countdown status bar
@@ -146,6 +154,7 @@ Use Scheduled Events for reimbursements, bonuses, lump-sum payments, or one-off 
 - `End Real` adjusts nominal value for fixed 5% annual inflation:
   - `endBalanceReal = endBalance / (1 + monthlyInflation)^(monthIndex+1)`
   - `monthlyInflation = (1 + 0.05)^(1/12) - 1`
+- `Show Snowball Debug` in Account Metrics reveals monthly pool target, pool allocated/remaining, mortgage reserve/extra, and per-account funded vs target values.
 
 ### 5) Persist / Share
 
@@ -156,11 +165,15 @@ Use Scheduled Events for reimbursements, bonuses, lump-sum payments, or one-off 
 
 ## Snowball Logic (Important)
 
-When an account is snowball-enabled:
+When a debt account is snowball-enabled:
 
-- Growth bucket becomes the monthly snowball pool.
-- Accounts are processed in current list order.
-- Snowball allocates each account’s monthly amount until pool is exhausted.
+- The leftover pool (`income - tithing - bills - consumables`) becomes the max dynamic snowball pool.
+- Snowball allocation is capped by initial affordability, so annual income growth does not raise snowball allocation automatically.
+- Snowball debt accounts are processed in current list order.
+- Snowball allocates each debt account’s monthly amount until pool is exhausted.
+- Mortgage accounts are special: their required payment is reserved first each month, regardless of list position.
+- Mortgage required payment baseline comes from the configured monthly mortgage payment (minus escrow).
+- After other snowball allocations, any leftover pool is added back to mortgage as extra principal.
 - Debt accounts at `0` are skipped.
 - If debt balance is less than monthly amount, only remaining balance is applied, and leftover pool continues to next snowball account.
 
@@ -172,7 +185,7 @@ Non-snowball accounts keep their normal monthly amount behavior.
 
 - Set multiple debt accounts to `snowballEnabled=true`.
 - Order by your payoff strategy (smallest balance first, highest APR first, etc.).
-- Set growth bucket to a fixed `$` amount.
+- Tune `Consumables` to change leftover pool size.
 
 ### 2) Reimbursement Program Modeling
 
@@ -183,7 +196,7 @@ Non-snowball accounts keep their normal monthly amount behavior.
 ### 3) Asset-First Compounding
 
 - Keep debt accounts non-snowball with minimum monthly payments.
-- Use growth bucket as `% of income`.
+- Keep higher fixed monthly amounts on growth accounts.
 - Set `Growth Assets` and `Inflation Shield` as non-debt accounts with their own rates.
 
 ### 4) Business Reinvestment / Opportunity Bucket
@@ -208,6 +221,7 @@ Non-snowball accounts keep their normal monthly amount behavior.
   - total cash out = `balance-reducing payment + escrowMonthly`
   - escrow is not applied to principal/interest.
 - Warning spam is deduplicated; debt-zero warning appears only for the first relevant overpay event date.
+- `bucketMode` and `bucketValue` are retained in saved state for backward compatibility, but current projection math derives pool from leftover cash flow.
 - `Debt Exposure Score` (1-10): simple relative score where 10 means less debt hanging around over time.
 - `Asset Growth Score` (1-10): simple relative score where 10 means stronger asset buildup over time.
   - These scores are relative to the current optimizer candidate set, not universal grades.

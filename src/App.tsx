@@ -2,13 +2,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, DragEvent } from 'react';
 import { createDefaultPlannerState } from './planner/defaults';
-import { clampPercent, formatCurrency, formatNumber, formatPercent, toNumber } from './planner/format';
+import { clampPercent, formatCurrency, formatNumber, toNumber } from './planner/format';
 import { buildOptimizeCandidates } from './planner/optimizer';
 import { getAccountEndBalances, getAccountRows, runProjection } from './planner/projection';
 import { exportPlannerState, importPlannerState, loadPlannerState, savePlannerState } from './planner/storage';
 import type {
   Account,
-  BucketMode,
   ConsumablesMode,
   PlannerState,
   ProjectionResult,
@@ -80,18 +79,17 @@ const FIELD_INFO: Record<string, InfoContent> = {
     title: 'Consumables',
     details: [
       'Flexible spending set as either a dollar amount or percent of income.',
-      'This is deducted before bucket/snowball allocations each month.',
+      'This is deducted before account allocations each month.',
       'Use the $ / % buttons to switch between fixed dollars and percent of monthly income.',
-      'Auto-Calc fills this field with whatever is left after income, tithing, bills, and the Growth Bucket target.',
     ],
   },
   growth_bucket_value: {
-    title: 'Growth Bucket',
+    title: 'Allocation Cards',
     details: [
-      'Dynamic monthly pool available for snowball-enabled accounts.',
-      'It is capped by remaining residual, so over-targets are trimmed automatically.',
-      'Use the $ / % buttons to switch between fixed dollars and percent of monthly income.',
-      'Auto-Calc fills this field with whatever is left after income, tithing, bills, and Consumables.',
+      'These cards summarize how current cash flow is allocated using projection-engine math.',
+      'Mortgage Amount shows required mortgage reserve for snowball mortgages plus any non-snowball mortgage cash outflows.',
+      'Asset Contributions shows fixed monthly contributions to asset/bucket accounts.',
+      'Left For Snowball shows dynamic pool dollars available for non-mortgage debt snowballing.',
     ],
   },
   optimizer_preview: {
@@ -128,13 +126,13 @@ const FIELD_INFO: Record<string, InfoContent> = {
     title: 'Monthly Amount',
     details: [
       'For debt accounts this is monthly payment; for asset/bucket accounts this is monthly contribution.',
-      'If snowball is enabled, this acts as a target amount drawn from the growth bucket.',
+      'For debt accounts, if snowball is enabled, this acts as a target amount drawn from the leftover monthly pool.',
     ],
   },
   account_min_amount: {
-    title: 'Min Payment / Min Contribution',
+    title: 'Min Amount',
     details: [
-      'Optimizer floor used to prevent suggestions below this monthly amount (debt-focused use).',
+      'Optimizer floor used to prevent suggestions below this monthly amount.',
       'It does not directly force projection math outside optimizer logic.',
     ],
   },
@@ -158,6 +156,7 @@ const FIELD_INFO: Record<string, InfoContent> = {
       'Debt-only option that applies mortgage-style amortization settings.',
       'Baseline payment is computed from origination amount, term years, and APR.',
       'Before the amortization start date, no payment is applied for that account.',
+      'For snowballing, mortgage required payment is reserved first each month, and any leftover snowball dollars are applied back into mortgage extra principal.',
     ],
   },
   account_amortized_start_date: {
@@ -200,8 +199,8 @@ const FIELD_INFO: Record<string, InfoContent> = {
   account_snowball: {
     title: 'Snowball',
     details: [
-      'When enabled, this account draws from the growth bucket in list order.',
-      'When disabled, it uses its fixed monthly amount directly outside snowball sequencing.',
+      'Debt-only setting: when enabled, this debt draws from the leftover monthly pool in payoff order.',
+      'When disabled, the debt uses its fixed monthly amount outside snowball sequencing.',
     ],
   },
   metrics_view: {
@@ -283,13 +282,13 @@ const FIELD_DEFINITIONS: Record<string, string> = {
   monthly_bills: 'Recurring fixed monthly costs you must pay first.',
   tithing_pct: 'The percent of income set aside each month before other allocations.',
   consumables_value: 'Flexible lifestyle spending each month, entered as dollars or as a percent of income.',
-  growth_bucket_value: 'The monthly pool of money available for snowball-style payments and contributions.',
+  growth_bucket_value: 'Read-only allocation summary for mortgage reserve, asset contributions, and snowball pool.',
   optimizer_preview: 'A what-if mode that shows candidate account settings before you apply them.',
   account_name: 'The label used to identify this account throughout the app.',
   account_starting_balance: 'The account balance right now at the start of the projection.',
   account_annual_rate: 'The yearly interest rate or return rate for this account.',
   account_monthly_amount: 'The planned monthly payment (debt) or contribution (asset/bucket) for this account.',
-  account_min_amount: 'The minimum monthly amount the optimizer should not go below.',
+  account_min_amount: 'The minimum monthly amount the optimizer should not go below for this account.',
   account_type: 'Classifies the account as debt, asset, or bucket, which changes how math is applied.',
   account_compounding:
     'Compounding means interest builds on top of prior interest over time; this chooses whether that happens monthly or daily.',
@@ -299,7 +298,7 @@ const FIELD_DEFINITIONS: Record<string, string> = {
   account_origination_amount: 'The original loan amount used to compute the mortgage payment schedule.',
   account_amortization_term_years: 'The mortgage length in years used for amortization math.',
   account_enabled: 'Whether this account is included in projections and optimizer runs.',
-  account_snowball: 'Whether this account receives dynamic money from the growth bucket in list order.',
+  account_snowball: 'Debt-only: whether this account receives dynamic money from the leftover monthly pool in payoff order.',
   metrics_view: 'How the table is grouped for display: monthly, quarterly, or yearly.',
   event_name: 'A label so you can recognize this scheduled event.',
   event_target: 'The account that this event adds to or subtracts from.',
@@ -454,11 +453,6 @@ const toPercentValue = (amount: number, income: number): number => {
 
 const toAmountValue = (percent: number, income: number): number => income * (clampPercent(percent) / 100);
 const toAmountValueFloored = (percent: number, income: number): number => Math.floor(toAmountValue(percent, income));
-const modeValueToAmount = (value: number, mode: 'amount' | 'percent_income', income: number): number =>
-  mode === 'amount' ? value : toAmountValue(value, income);
-const amountToModeValue = (amount: number, mode: 'amount' | 'percent_income', income: number): number =>
-  mode === 'amount' ? amount : toPercentValue(amount, income);
-const floorDollarAmount = (value: number): number => Math.floor(value);
 
 const getMonthlyAmount = (account: Account): number =>
   account.type === 'debt' ? account.monthlyPayment : account.monthlyContribution;
@@ -493,6 +487,7 @@ const withAccountType = (account: Account, nextType: Account['type']): Account =
       escrowMonthly: Math.max(0, account.escrowMonthly ?? 0),
       originationAmount: Math.max(0, account.originationAmount ?? account.startingBalance),
       amortizationTermYears: Math.max(1, Math.round(account.amortizationTermYears ?? 30)),
+      snowballEnabled: account.snowballEnabled,
     };
   }
 
@@ -507,6 +502,7 @@ const withAccountType = (account: Account, nextType: Account['type']): Account =
     escrowMonthly: undefined,
     originationAmount: undefined,
     amortizationTermYears: undefined,
+    snowballEnabled: false,
   };
 };
 
@@ -835,6 +831,7 @@ function App() {
   const [state, setState] = useState<PlannerState>(() => loadPlannerState());
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [metricsView, setMetricsView] = useState<MetricsView>('monthly');
+  const [showSnowballDebug, setShowSnowballDebug] = useState<boolean>(false);
   const [optimizePreview, setOptimizePreview] = useState<OptimizePreviewState | null>(null);
   const [optimizeSourceSnapshot, setOptimizeSourceSnapshot] = useState<PlannerState | null>(null);
   const [isOptimizing, setIsOptimizing] = useState<boolean>(false);
@@ -873,7 +870,8 @@ function App() {
           account.compoundingFrequency === 'monthly' || account.compoundingFrequency === 'daily'
             ? account.compoundingFrequency
             : ('monthly' as const);
-        const normalizedSnowball = typeof account.snowballEnabled === 'boolean' ? account.snowballEnabled : false;
+        const normalizedSnowball =
+          account.type === 'debt' && typeof account.snowballEnabled === 'boolean' ? account.snowballEnabled : false;
         const normalizedFloor =
           account.optimizerMinPaymentMonthly === undefined
             ? undefined
@@ -1018,6 +1016,50 @@ function App() {
   const rows = useMemo(() => getAccountRows(projection, selectedAccountId), [projection, selectedAccountId]);
   const mortgageRows = useMemo(() => buildAccountTableRows(rows), [rows]);
   const tableRows = useMemo(() => aggregateProjectionRows(mortgageRows, metricsView), [mortgageRows, metricsView]);
+  const snowballDebugAccountIds = useMemo(
+    () =>
+      state.accounts
+        .filter((account) => account.enabled && account.type === 'debt' && account.snowballEnabled)
+        .map((account) => account.id),
+    [state.accounts],
+  );
+  const accountNameById = useMemo(() => {
+    const entries = state.accounts.map((account) => [account.id, account.name] as const);
+    return Object.fromEntries(entries) as Record<string, string>;
+  }, [state.accounts]);
+  const monthOneAllocationCards = useMemo(() => {
+    const monthOneCashFlow = projection.cashFlow[0];
+    const monthOneSnowball = projection.snowballDebug[0];
+    const firstMonthMortgageAmount = state.accounts
+      .filter((account) => account.enabled && account.type === 'debt' && account.amortized)
+      .reduce((sum, account) => {
+        const escrow = Math.min(Math.max(0, account.monthlyPayment), Math.max(0, account.escrowMonthly ?? 0));
+
+        if (account.snowballEnabled) {
+          const targetAppliedPayment = monthOneSnowball?.targetsByAccountId[account.id] ?? 0;
+          return sum + targetAppliedPayment + escrow;
+        }
+
+        const row = projection.rowsByAccount[account.id]?.[0];
+        if (!row) {
+          return sum;
+        }
+
+        const paymentApplied = Math.max(0, -(row.contributionOrPayment ?? 0));
+        return sum + paymentApplied + escrow;
+      }, 0);
+
+    const leftForSnowball = Math.max(
+      0,
+      (monthOneSnowball?.desiredPool ?? monthOneCashFlow?.residualAllocated ?? 0) - (monthOneSnowball?.mortgageReserved ?? 0),
+    );
+
+    return {
+      mortgageAmount: firstMonthMortgageAmount,
+      assetContributions: monthOneCashFlow?.fixedContributions ?? 0,
+      leftForSnowball,
+    };
+  }, [projection.cashFlow, projection.rowsByAccount, projection.snowballDebug, state.accounts]);
 
   const metrics = useMemo(() => {
     if (rows.length === 0) {
@@ -1139,55 +1181,6 @@ function App() {
         ...prev,
         consumablesMode: nextMode,
         consumablesValue: nextValue,
-      };
-    });
-  };
-
-  const switchBucketMode = (nextMode: BucketMode): void => {
-    updateState((prev) => {
-      if (prev.bucketMode === nextMode) {
-        return prev;
-      }
-
-      const nextValue =
-        nextMode === 'percent_income'
-          ? toPercentValue(prev.bucketValue, prev.incomeMonthly)
-          : toAmountValueFloored(prev.bucketValue, prev.incomeMonthly);
-
-      return {
-        ...prev,
-        bucketMode: nextMode,
-        bucketValue: nextValue,
-      };
-    });
-  };
-
-  const autoCalcConsumables = (): void => {
-    updateState((prev) => {
-      const income = prev.incomeMonthly;
-      const tithing = income * (prev.tithingPct / 100);
-      const bills = prev.billsMonthly;
-      const bucketAmount = modeValueToAmount(prev.bucketValue, prev.bucketMode, income);
-      const leftover = floorDollarAmount(income - tithing - bills - bucketAmount);
-
-      return {
-        ...prev,
-        consumablesValue: amountToModeValue(leftover, prev.consumablesMode, income),
-      };
-    });
-  };
-
-  const autoCalcBucket = (): void => {
-    updateState((prev) => {
-      const income = prev.incomeMonthly;
-      const tithing = income * (prev.tithingPct / 100);
-      const bills = prev.billsMonthly;
-      const consumablesAmount = modeValueToAmount(prev.consumablesValue, prev.consumablesMode, income);
-      const leftover = floorDollarAmount(income - tithing - bills - consumablesAmount);
-
-      return {
-        ...prev,
-        bucketValue: amountToModeValue(leftover, prev.bucketMode, income),
       };
     });
   };
@@ -1534,7 +1527,6 @@ function App() {
     });
   };
 
-  const residualModeLabel = state.bucketMode === 'amount' ? 'Bucket target ($)' : 'Bucket target (% of income)';
   const projectionHorizonMonths = Math.max(1, state.projectionYears * 12);
   const selectedAccountName = selectedAccount?.name ?? 'Selected Account';
   const periodLabel = metricsView === 'monthly' ? 'Month' : metricsView === 'quarterly' ? 'Quarter' : 'Year';
@@ -1560,7 +1552,7 @@ function App() {
             <div>
               <h1 className="text-2xl font-semibold tracking-tight">Wealth Trajectory Planner</h1>
               <p className="mt-2 text-sm text-slate-300">
-                Monthly simulation with manual debt payments, growth buckets, and scheduled events.
+                Monthly simulation with unified cash-flow allocation, debt snowballing, and scheduled events.
               </p>
             </div>
             <button
@@ -1642,7 +1634,7 @@ function App() {
                 </label>
                 <label className="text-sm">
                   <span className="flex items-start justify-between gap-2">
-                    <span>Monthly Bills</span>
+                    <span>Monthly Bills (not including debts)</span>
                     <InfoButton onClick={() => openInfo('monthly_bills')} ariaLabel="Monthly Bills info" />
                   </span>
                   <input
@@ -1686,23 +1678,31 @@ function App() {
                     }))
                   }
                   onModeChange={switchConsumablesMode}
-                  onAutoCalc={autoCalcConsumables}
                   onInfo={() => openInfo('consumables_value')}
                 />
-                <ValueModeField
-                  label="Growth Bucket"
-                  value={state.bucketValue}
-                  mode={state.bucketMode}
-                  onValueChange={(value) =>
-                    updateState((prev) => ({
-                      ...prev,
-                      bucketValue: prev.bucketMode === 'percent_income' ? clampPercent(value) : value,
-                    }))
-                  }
-                  onModeChange={switchBucketMode}
-                  onAutoCalc={autoCalcBucket}
-                  onInfo={() => openInfo('growth_bucket_value')}
-                />
+                    <div className="grid gap-2 md:grid-cols-3">
+                      <div className="rounded-xl border border-cyan-900/70 bg-slate-950/50 p-3" data-testid="month1-mortgage-card">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="text-xs uppercase tracking-wide text-cyan-300">Mortgage Amount</div>
+                          <InfoButton onClick={() => openInfo('growth_bucket_value')} ariaLabel="Allocation Cards info" />
+                        </div>
+                        <div className={`mt-1 text-xl font-semibold ${signedValueClass(monthOneAllocationCards.mortgageAmount)}`} data-testid="month1-mortgage-amount">
+                          {formatCurrency(monthOneAllocationCards.mortgageAmount)}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-cyan-900/70 bg-slate-950/50 p-3" data-testid="month1-asset-card">
+                        <div className="text-xs uppercase tracking-wide text-cyan-300">Asset Contributions</div>
+                        <div className={`mt-1 text-xl font-semibold ${signedValueClass(monthOneAllocationCards.assetContributions)}`} data-testid="month1-asset-contributions">
+                          {formatCurrency(monthOneAllocationCards.assetContributions)}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-cyan-900/70 bg-slate-950/50 p-3" data-testid="month1-snowball-card">
+                        <div className="text-xs uppercase tracking-wide text-cyan-300">Left For Snowball</div>
+                        <div className={`mt-1 text-xl font-semibold ${signedValueClass(monthOneAllocationCards.leftForSnowball)}`} data-testid="month1-left-for-snowball">
+                          {formatCurrency(monthOneAllocationCards.leftForSnowball)}
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
               ) : null}
@@ -1900,7 +1900,7 @@ function App() {
                 {state.accounts.map((account) => {
                   const amount = getMonthlyAmount(account);
                   const isDropTarget = dropTargetAccountId === account.id && draggedAccountId !== account.id;
-                  const minAmountLabel = account.type === 'debt' ? 'Min Payment' : 'Min Contribution';
+                  const minAmountLabel = 'Min Amount';
                   const typeBadgeClass = accountTypeBadgeClass[account.type];
                   const isDisabledAccount = !account.enabled;
                   const rowLabelClass = `text-xs uppercase tracking-wide ${
@@ -1952,7 +1952,12 @@ function App() {
                               <span className={`rounded-md border px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal ${typeBadgeClass}`}>
                                 {accountTypeLabel[account.type]}
                               </span>
-                              {account.snowballEnabled ? (
+                              {account.type === 'debt' && account.amortized ? (
+                                <span className="rounded-md border border-indigo-700/70 bg-indigo-950/40 px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal text-indigo-200">
+                                  Mortgage
+                                </span>
+                              ) : null}
+                              {account.type === 'debt' && account.snowballEnabled ? (
                                 <span className="rounded-md border border-cyan-700/70 bg-cyan-950/40 px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal text-cyan-200">
                                   Snowball
                                 </span>
@@ -2026,12 +2031,14 @@ function App() {
                           </span>
                           <input
                             aria-label={`${minAmountLabel} Inline ${account.id}`}
-                            className={`${rowInputClass} disabled:cursor-not-allowed disabled:opacity-40`}
+                            className={rowInputClass}
                             type="number"
                             min={0}
                             step="1"
-                            disabled={account.type !== 'debt'}
-                            value={account.type === 'debt' ? (account.optimizerMinPaymentMonthly ?? account.monthlyPayment) : ''}
+                            value={
+                              account.optimizerMinPaymentMonthly ??
+                              (account.type === 'debt' ? account.monthlyPayment : account.monthlyContribution)
+                            }
                             onChange={(event) =>
                               updateAccount(account.id, (prev) => ({
                                 ...prev,
@@ -2246,20 +2253,22 @@ function App() {
                               </>
                             ) : null}
 
-                            <div className="mt-2 flex items-center justify-between gap-2 text-sm text-slate-200">
-                              <label className="flex items-center gap-2">
-                                <input
-                                  aria-label={`Snowball ${account.id}`}
-                                  type="checkbox"
-                                  checked={account.snowballEnabled}
-                                  onChange={(event) =>
-                                    updateAccount(account.id, (prev) => ({ ...prev, snowballEnabled: event.target.checked }))
-                                  }
-                                />
-                                Snowball
-                              </label>
-                              <InfoButton onClick={() => openInfo('account_snowball')} ariaLabel="Snowball info" />
-                            </div>
+                            {account.type === 'debt' ? (
+                              <div className="mt-2 flex items-center justify-between gap-2 text-sm text-slate-200">
+                                <label className="flex items-center gap-2">
+                                  <input
+                                    aria-label={`Snowball ${account.id}`}
+                                    type="checkbox"
+                                    checked={account.snowballEnabled}
+                                    onChange={(event) =>
+                                      updateAccount(account.id, (prev) => ({ ...prev, snowballEnabled: event.target.checked }))
+                                    }
+                                  />
+                                  Snowball
+                                </label>
+                                <InfoButton onClick={() => openInfo('account_snowball')} ariaLabel="Snowball info" />
+                              </div>
+                            ) : null}
 
                             <div className="mt-3 grid grid-cols-2 gap-2">
                               <button
@@ -2654,22 +2663,32 @@ function App() {
             <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <div className="flex items-center justify-between gap-3">
                 <h2 className="text-lg font-medium">{selectedAccountName} Metrics</h2>
-                <label className="text-xs uppercase tracking-wide text-slate-400">
-                  <span className="flex items-start justify-between gap-2">
-                    <span>View</span>
-                    <InfoButton onClick={() => openInfo('metrics_view')} ariaLabel="Metrics View info" />
-                  </span>
-                  <select
-                    aria-label="Account Metrics View"
-                    className="mt-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
-                    value={metricsView}
-                    onChange={(event) => setMetricsView(event.target.value as MetricsView)}
-                  >
-                    <option value="monthly">Monthly</option>
-                    <option value="quarterly">Quarterly</option>
-                    <option value="annual">Annual</option>
-                  </select>
-                </label>
+                <div className="flex items-end gap-4">
+                  <label className="text-xs uppercase tracking-wide text-slate-400">
+                    <span className="flex items-start justify-between gap-2">
+                      <span>View</span>
+                      <InfoButton onClick={() => openInfo('metrics_view')} ariaLabel="Metrics View info" />
+                    </span>
+                    <select
+                      aria-label="Account Metrics View"
+                      className="mt-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
+                      value={metricsView}
+                      onChange={(event) => setMetricsView(event.target.value as MetricsView)}
+                    >
+                      <option value="monthly">Monthly</option>
+                      <option value="quarterly">Quarterly</option>
+                      <option value="annual">Annual</option>
+                    </select>
+                  </label>
+                  <label className="mb-1 flex items-center gap-2 text-xs uppercase tracking-wide text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={showSnowballDebug}
+                      onChange={(event) => setShowSnowballDebug(event.target.checked)}
+                    />
+                    Show Snowball Debug
+                  </label>
+                </div>
               </div>
               <div className={`mt-3 grid gap-3 md:grid-cols-3 ${isSelectedMortgageAccount ? 'xl:grid-cols-8' : 'xl:grid-cols-7'}`}>
                 <MetricCard label="Start Balance" value={formatCurrency(metrics.startBalance)} />
@@ -2741,6 +2760,58 @@ function App() {
                   </tbody>
                 </table>
               </div>
+
+              {showSnowballDebug ? (
+                <div className="mt-4 overflow-x-auto rounded-xl border border-cyan-800/60 bg-cyan-950/10">
+                  <div className="border-b border-cyan-800/60 px-3 py-2 text-xs uppercase tracking-wide text-cyan-200">
+                    Snowball Debug (Monthly)
+                  </div>
+                  <table className="min-w-full divide-y divide-cyan-900/40 text-xs">
+                    <thead className="bg-cyan-950/20 text-left uppercase tracking-wide text-cyan-100">
+                      <tr>
+                        <th className="px-3 py-2">Month</th>
+                        <th className="px-3 py-2">Pool Target</th>
+                        <th className="px-3 py-2">Pool Allocated</th>
+                        <th className="px-3 py-2">Pool Remaining</th>
+                        <th className="px-3 py-2">Mortgage Reserve</th>
+                        <th className="px-3 py-2">Mortgage Extra</th>
+                        <th className="px-3 py-2">Account Allocations</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-cyan-900/30">
+                      {projection.snowballDebug.map((snapshot) => {
+                        const allocationSummary = snowballDebugAccountIds
+                          .map((accountId) => {
+                            const accountName = accountNameById[accountId] ?? accountId;
+                            const funded = snapshot.allocationsByAccountId[accountId] ?? 0;
+                            const target = snapshot.targetsByAccountId[accountId] ?? 0;
+                            return `${accountName}: ${formatCurrency(funded)} / ${formatCurrency(target)}`;
+                          })
+                          .join(' | ');
+
+                        return (
+                          <tr key={`snowball-debug-${snapshot.monthIndex}`}>
+                            <td className="px-3 py-2 text-cyan-100">{snapshot.dateLabel}</td>
+                            <td className="px-3 py-2">{formatCurrency(snapshot.desiredPool)}</td>
+                            <td className="px-3 py-2">{formatCurrency(snapshot.allocatedPool)}</td>
+                            <td className="px-3 py-2">{formatCurrency(snapshot.remainingPool)}</td>
+                            <td className="px-3 py-2">{formatCurrency(snapshot.mortgageReserved)}</td>
+                            <td className="px-3 py-2">{formatCurrency(snapshot.mortgageExtra)}</td>
+                            <td className="px-3 py-2 text-cyan-100">{allocationSummary || 'No snowball accounts'}</td>
+                          </tr>
+                        );
+                      })}
+                      {projection.snowballDebug.length === 0 ? (
+                        <tr>
+                          <td className="px-3 py-4 text-cyan-200" colSpan={7}>
+                            No snowball debug rows available.
+                          </td>
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
 
               <div className="mt-3 grid gap-3 md:grid-cols-3">
                 <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
@@ -2854,7 +2925,7 @@ function App() {
                 <li>Inflation fixed at 5%.</li>
                 <li>Debt balances are positive amounts owed.</li>
                 <li>Debt credits reduce debt and are floored at $0.</li>
-                <li>{residualModeLabel}: {state.bucketMode === 'amount' ? formatCurrency(state.bucketValue) : formatPercent(state.bucketValue)}</li>
+                <li>Debt pool starts from leftover cash flow: Income - Tithing - Bills - Consumables.</li>
               </ul>
             </div>
 
@@ -2920,14 +2991,13 @@ function App() {
 interface ValueModeFieldProps {
   label: string;
   value: number;
-  mode: ConsumablesMode | BucketMode;
+  mode: ConsumablesMode;
   onValueChange: (value: number) => void;
   onModeChange: (mode: 'amount' | 'percent_income') => void;
-  onAutoCalc: () => void;
   onInfo: () => void;
 }
 
-function ValueModeField({ label, value, mode, onValueChange, onModeChange, onAutoCalc, onInfo }: ValueModeFieldProps) {
+function ValueModeField({ label, value, mode, onValueChange, onModeChange, onInfo }: ValueModeFieldProps) {
   const isPercent = mode === 'percent_income';
   const inputId = `${label.toLowerCase().replace(/\s+/g, '-')}-value-input`;
 
@@ -2966,14 +3036,6 @@ function ValueModeField({ label, value, mode, onValueChange, onModeChange, onAut
                 %
               </button>
             </div>
-            <button
-              type="button"
-              aria-label={`${label} Auto-Calc`}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm hover:bg-slate-800"
-              onClick={onAutoCalc}
-            >
-              Auto-Calc
-            </button>
           </div>
         </div>
     </div>

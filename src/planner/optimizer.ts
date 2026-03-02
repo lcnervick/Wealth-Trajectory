@@ -67,6 +67,14 @@ const clamp = (value: number, min: number, max: number): number => Math.min(Math
 const finiteOr = (value: number | undefined, fallback: number): number =>
   Number.isFinite(value) ? (value as number) : fallback;
 const roundToStep = (value: number, step: number): number => Math.max(0, Math.round(value / step) * step);
+const accountMinAmount = (account: Account): number =>
+  Math.max(
+    0,
+    finiteOr(
+      account.optimizerMinPaymentMonthly,
+      account.type === 'debt' ? Math.max(0, account.monthlyPayment) : Math.max(0, account.monthlyContribution),
+    ),
+  );
 
 const annualPctToMonthlyRate = (annualPct: number): number => Math.pow(1 + annualPct / 100, 1 / 12) - 1;
 const monthlyRateToAnnualPct = (monthlyRate: number): number => (Math.pow(1 + monthlyRate, 12) - 1) * 100;
@@ -145,7 +153,6 @@ export const aggregateGrowthPoolEvents = (
 export const buildGrowthPoolSurrogate = (growthAccounts: Account[]): GrowthPoolSurrogate => {
   const baselineWeights = buildBaselineGrowthWeights(growthAccounts);
   const startingBalance = growthAccounts.reduce((sum, account) => sum + account.startingBalance, 0);
-  const growthPoolSnowballEnabled = growthAccounts.some((account) => account.snowballEnabled);
   const weightedMonthlyRate = growthAccounts.reduce(
     (sum, account, index) => sum + estimateMonthlyRate(account) * (baselineWeights[index] ?? 0),
     0,
@@ -164,7 +171,7 @@ export const buildGrowthPoolSurrogate = (growthAccounts: Account[]): GrowthPoolS
       monthlyContribution: growthAccounts.reduce((sum, account) => sum + Math.max(0, account.monthlyContribution), 0),
       monthlyPayment: 0,
       optimizerMinPaymentMonthly: undefined,
-      snowballEnabled: growthPoolSnowballEnabled,
+      snowballEnabled: false,
       enabled: true,
     },
     sourceGrowthAccounts: growthAccounts,
@@ -174,13 +181,7 @@ export const buildGrowthPoolSurrogate = (growthAccounts: Account[]): GrowthPoolS
 
 const buildDebtFloors = (debtAccounts: Account[]): Record<string, number> =>
   Object.fromEntries(
-    debtAccounts.map((account) => [
-      account.id,
-      Math.max(
-        0,
-        finiteOr(account.optimizerMinPaymentMonthly, Math.max(0, account.monthlyPayment)),
-      ),
-    ]),
+    debtAccounts.map((account) => [account.id, accountMinAmount(account)]),
   );
 
 const interleavePriority = (debts: Account[], priority: number): string[] => {
@@ -346,7 +347,7 @@ const buildSurrogateState = (
       orderedAccounts.push({
         ...growthPoolAccount,
         monthlyContribution: genome.monthlyAmountById[GROWTH_POOL_ID] ?? growthPoolAccount.monthlyContribution,
-        snowballEnabled: growthPoolAccount.snowballEnabled,
+        snowballEnabled: false,
       });
       continue;
     }
@@ -404,7 +405,7 @@ const makeSeedGenome = (
 ): OptimizeGenome => {
   const order = interleavePriority(debts, priority);
   const monthlyAmountById: Record<string, number> = {
-    [GROWTH_POOL_ID]: roundToStep(growthPool.account.monthlyContribution, step),
+    [GROWTH_POOL_ID]: roundToStep(Math.max(floors[GROWTH_POOL_ID] ?? 0, growthPool.account.monthlyContribution), step),
   };
   const snowballEnabledById: Record<string, boolean> = {
     [GROWTH_POOL_ID]: growthPool.account.snowballEnabled,
@@ -439,7 +440,7 @@ const mutateGenome = (
       const id = randomChoice([...debtIds, GROWTH_POOL_ID]);
       const direction = Math.random() > 0.5 ? 1 : -1;
       const magnitude = (Math.floor(Math.random() * 5) + 1) * step;
-      const floor = id === GROWTH_POOL_ID ? 0 : floors[id] ?? 0;
+      const floor = floors[id] ?? 0;
       const current = next.monthlyAmountById[id] ?? floor;
       next.monthlyAmountById[id] = roundToStep(Math.max(floor, current + direction * magnitude), step);
       continue;
@@ -461,7 +462,7 @@ const mutateGenome = (
       const from = randomChoice([...debtIds, GROWTH_POOL_ID]);
       const to = randomChoice([...debtIds, GROWTH_POOL_ID].filter((id) => id !== from));
       const available = next.monthlyAmountById[from] ?? 0;
-      const floor = from === GROWTH_POOL_ID ? 0 : floors[from] ?? 0;
+      const floor = floors[from] ?? 0;
       const maxTransfer = Math.max(0, available - floor);
       if (maxTransfer < step) {
         continue;
@@ -499,6 +500,7 @@ const buildSurrogateCandidates = (
   settings: OptimizerSettings,
 ): EvaluatedGenome[] => {
   const floors = buildDebtFloors(debts);
+  floors[GROWTH_POOL_ID] = growthPool.sourceGrowthAccounts.reduce((sum, account) => sum + accountMinAmount(account), 0);
   const step = settings.amountStep;
   const phaseBudgetMs = Math.round(settings.runtimeBudgetMs * PHASE_ONE_BUDGET_RATIO);
   const startedAt = Date.now();
@@ -659,7 +661,7 @@ const buildFullAccountsFromGenome = (
       ...base,
       monthlyPayment: 0,
       monthlyContribution: growthAmountById.get(id) ?? base.monthlyContribution,
-      snowballEnabled: base.snowballEnabled,
+      snowballEnabled: false,
     });
   }
 
@@ -747,14 +749,9 @@ const refineSplitPercentages = (
   };
 };
 
-const buildDebtFloorsForState = (state: PlannerState): Record<string, number> =>
+const buildAccountFloorsForState = (state: PlannerState): Record<string, number> =>
   Object.fromEntries(
-    state.accounts
-      .filter((account) => account.enabled && account.type === 'debt')
-      .map((account) => [
-        account.id,
-        Math.max(0, finiteOr(account.optimizerMinPaymentMonthly, Math.max(0, account.monthlyPayment))),
-      ]),
+    state.accounts.filter((account) => account.enabled).map((account) => [account.id, accountMinAmount(account)]),
   );
 
 const refineFullCandidateLocally = (
@@ -769,7 +766,7 @@ const refineFullCandidateLocally = (
     return { accounts: currentAccounts, metrics: null };
   }
 
-  const floors = buildDebtFloorsForState(state);
+  const floors = buildAccountFloorsForState(state);
 
   for (let pass = 0; pass < MAX_LOCAL_REFINEMENT_PASSES; pass += 1) {
     if (Date.now() > deadlineMs) {
@@ -792,7 +789,8 @@ const refineFullCandidateLocally = (
           trial.monthlyPayment = roundToStep(Math.max(floor, trial.monthlyPayment + direction * step), step);
           trial.monthlyContribution = 0;
         } else {
-          trial.monthlyContribution = roundToStep(Math.max(0, trial.monthlyContribution + direction * step), step);
+          const floor = floors[trial.id] ?? 0;
+          trial.monthlyContribution = roundToStep(Math.max(floor, trial.monthlyContribution + direction * step), step);
           trial.monthlyPayment = 0;
         }
 

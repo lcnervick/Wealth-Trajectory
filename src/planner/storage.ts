@@ -100,7 +100,7 @@ const normalizePlannerState = (state: PlannerState): PlannerState => {
       escrowMonthly: account.type === 'debt' ? Math.max(0, finiteOr(account.escrowMonthly, 0)) : undefined,
       originationAmount: account.type === 'debt' ? Math.max(0, finiteOr(account.originationAmount, account.startingBalance)) : undefined,
       amortizationTermYears: account.type === 'debt' ? Math.max(1, Math.round(finiteOr(account.amortizationTermYears, 30))) : undefined,
-      snowballEnabled: Boolean(account.snowballEnabled),
+      snowballEnabled: account.type === 'debt' ? Boolean(account.snowballEnabled) : false,
       enabled: Boolean(account.enabled),
     })),
     events: state.events.map((event) => ({

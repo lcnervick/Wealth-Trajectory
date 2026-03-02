@@ -266,7 +266,7 @@ describe('optimizer hybrid engine', () => {
     expect(pickNearestCandidateByPriority(candidates, 90)?.seedPriority).toBe(80);
   });
 
-  it('preserves user snowball settings across optimized candidates', () => {
+  it('preserves debt snowball settings and keeps non-debt snowball disabled', () => {
     const state = baseState();
     state.accounts = [
       {
@@ -315,7 +315,11 @@ describe('optimizer hybrid engine', () => {
     for (const account of best.accounts) {
       const original = state.accounts.find((item) => item.id === account.id);
       expect(original).toBeDefined();
-      expect(account.snowballEnabled).toBe(original?.snowballEnabled);
+      if (account.type === 'debt') {
+        expect(account.snowballEnabled).toBe(original?.snowballEnabled);
+      } else {
+        expect(account.snowballEnabled).toBe(false);
+      }
     }
   });
 });

@@ -94,6 +94,18 @@ export interface CashFlowSnapshot {
   residualAfterDynamic: number;
 }
 
+export interface SnowballDebugSnapshot {
+  monthIndex: number;
+  dateLabel: string;
+  desiredPool: number;
+  allocatedPool: number;
+  remainingPool: number;
+  mortgageReserved: number;
+  mortgageExtra: number;
+  targetsByAccountId: Record<string, number>;
+  allocationsByAccountId: Record<string, number>;
+}
+
 export interface AccountEndBalance {
   accountId: string;
   accountName: string;
@@ -105,6 +117,7 @@ export interface AccountEndBalance {
 export interface ProjectionResult {
   rowsByAccount: Record<string, ProjectionRow[]>;
   cashFlow: CashFlowSnapshot[];
+  snowballDebug: SnowballDebugSnapshot[];
   warnings: string[];
   horizonMonths: number;
   accounts: Account[];
