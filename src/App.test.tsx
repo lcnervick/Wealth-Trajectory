@@ -171,7 +171,7 @@ describe('App', () => {
     expect(await screen.findByLabelText(/Event Name/i)).toBeInTheDocument();
   }, 15000);
 
-  it('defaults amortization start date during tour when left blank', async () => {
+  it('does not include mortgage settings field steps in the tour', async () => {
     const state = baseState();
     state.accounts = [
       {
@@ -202,18 +202,17 @@ describe('App', () => {
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: 'Take Tour' }));
 
-    for (let i = 0; i < 30; i += 1) {
-      if (screen.queryByLabelText('Amortization Start Date debt-1')) {
+    for (let i = 0; i < 40; i += 1) {
+      if (screen.queryByText('Optimize Button')) {
         break;
       }
       fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     }
 
-    const startDateInput = await screen.findByLabelText('Amortization Start Date debt-1');
-    expect(startDateInput).toHaveValue('');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    expect(screen.getByLabelText('Amortization Start Date debt-1')).toHaveValue('2024-08-01');
+    expect(screen.queryByLabelText('Amortization Start Date debt-1')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Origination Amount debt-1')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Term Years debt-1')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Escrow Monthly debt-1')).not.toBeInTheDocument();
   }, 15000);
 
   it('removes tour-added helper event when tour ends', async () => {
@@ -586,6 +585,63 @@ describe('App', () => {
 
     await user.selectOptions(screen.getByLabelText('Account Metrics View'), 'annual');
     expect(screen.getByRole('columnheader', { name: 'Year' })).toBeInTheDocument();
+  });
+
+  it('shows payoff date metric for debt accounts', () => {
+    const state = baseState();
+    state.projectionYears = 1;
+    state.incomeMonthly = 5000;
+    state.accounts = [
+      {
+        id: 'debt-a',
+        name: 'Debt A',
+        type: 'debt',
+        startingBalance: 300,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 300,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    render(<App />);
+
+    const payoffLabel = screen.getByText('Payoff Date');
+    expect(payoffLabel).toBeInTheDocument();
+    const payoffValue = payoffLabel.nextElementSibling;
+    expect(payoffValue).not.toBeNull();
+    expect((payoffValue as HTMLElement).textContent?.trim().length).toBeGreaterThan(0);
+  });
+
+  it('shows payoff date for debt even when payoff is beyond selected years', () => {
+    const state = baseState();
+    state.projectionYears = 1;
+    state.accounts = [
+      {
+        id: 'debt-long',
+        name: 'Debt Long',
+        type: 'debt',
+        startingBalance: 2400,
+        annualRatePct: 0,
+        compoundingFrequency: 'monthly',
+        monthlyContribution: 0,
+        monthlyPayment: 100,
+        snowballEnabled: false,
+        enabled: true,
+      },
+    ];
+    seedState(state);
+
+    render(<App />);
+
+    const payoffLabel = screen.getByText('Payoff Date');
+    const payoffValue = payoffLabel.nextElementSibling as HTMLElement | null;
+    expect(payoffValue).not.toBeNull();
+    expect(payoffValue?.textContent).toMatch(/\d{4}-\d{2}/);
+    expect(payoffValue?.textContent).not.toBe('Not Reached');
   });
 
   it('opens optimizer preview and defaults slider to best candidate', async () => {

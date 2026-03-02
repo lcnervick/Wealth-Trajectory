@@ -33,7 +33,7 @@ const themeStorageKey = 'wealth-planner-theme';
 const plannerStorageKey = getStorageKey();
 const tourTargetRetryAttempts = 10;
 const tourTargetRetryDelayMs = 80;
-const defaultTourAmortizationStartDate = '2024-08-01';
+const payoffProjectionMaxYears = 100;
 
 interface TourTargetRect {
   top: number;
@@ -110,6 +110,18 @@ const FIELD_INFO: Record<string, InfoContent> = {
       'Mortgage Amount shows required mortgage reserve for snowball mortgages plus any non-snowball mortgage cash outflows.',
       'Asset Contributions shows fixed monthly contributions to asset/bucket accounts.',
       'Left For Snowball shows dynamic pool dollars available for non-mortgage debt snowballing.',
+    ],
+  },
+  left_for_snowball: {
+    title: 'Left For Snowball',
+    details: [
+      'A debt snowball means you keep a fixed total debt pool each month and roll freed dollars forward as debts are paid off.',
+      'In this planner, monthly cash starts as Income - Consumables - Bills - Tithing.',
+      'From that amount, the engine reserves required mortgage payment behavior first, then fixed asset/bucket contributions.',
+      'What remains is the snowball pool for debt accounts that have Snowball enabled.',
+      'Snowball-enabled debts are funded in account list order (with mortgage-specific handling), and each debt draw is capped by that debt target and remaining balance.',
+      'If a debt hits zero, unused dollars continue to the next eligible debt instead of disappearing.',
+      'This card is a first-month snapshot; values can change over time if income growth, events, or account balances change.',
     ],
   },
   optimizer_preview: {
@@ -303,6 +315,8 @@ const FIELD_DEFINITIONS: Record<string, string> = {
   tithing_pct: 'The percent of income set aside each month before other allocations.',
   consumables_value: 'Flexible lifestyle spending each month, entered as dollars or as a percent of income.',
   growth_bucket_value: 'Read-only allocation summary for mortgage reserve, asset contributions, and snowball pool.',
+  left_for_snowball:
+    'The part of available monthly cash left for snowball-enabled debt payments after required mortgage behavior and fixed contributions are reserved.',
   optimizer_preview: 'A what-if mode that shows candidate account settings before you apply them.',
   account_name: 'The label used to identify this account throughout the app.',
   account_starting_balance: 'The account balance right now at the start of the projection.',
@@ -1012,6 +1026,7 @@ function App() {
 
   useEffect(() => {
     localStorage.setItem(themeStorageKey, themeMode);
+    document.documentElement.setAttribute('data-theme', themeMode);
   }, [themeMode]);
 
   useEffect(() => {
@@ -1087,10 +1102,34 @@ function App() {
     () => state.accounts.find((account) => account.id === selectedAccountId),
     [selectedAccountId, state.accounts],
   );
+  const isSelectedDebtAccount = Boolean(selectedAccount?.type === 'debt');
   const isSelectedMortgageAccount = Boolean(selectedAccount?.type === 'debt' && selectedAccount.amortized);
   const rows = useMemo(() => getAccountRows(projection, selectedAccountId), [projection, selectedAccountId]);
   const mortgageRows = useMemo(() => buildAccountTableRows(rows), [rows]);
   const tableRows = useMemo(() => aggregateProjectionRows(mortgageRows, metricsView), [mortgageRows, metricsView]);
+  const debtPayoffDateLabel = useMemo(() => {
+    if (!isSelectedDebtAccount || !selectedAccount) {
+      return 'Not Reached';
+    }
+
+    const payoffInVisibleHorizon = rows.find((row) => row.endBalance <= 0.000001);
+    if (payoffInVisibleHorizon) {
+      return payoffInVisibleHorizon.dateLabel;
+    }
+
+    const extendedYears = Math.max(state.projectionYears, payoffProjectionMaxYears);
+    if (extendedYears === state.projectionYears) {
+      return 'Not Reached';
+    }
+
+    const extendedProjection = runProjection({
+      ...state,
+      projectionYears: extendedYears,
+    });
+    const extendedRows = getAccountRows(extendedProjection, selectedAccount.id);
+    const payoffInExtendedHorizon = extendedRows.find((row) => row.endBalance <= 0.000001);
+    return payoffInExtendedHorizon?.dateLabel ?? 'Not Reached';
+  }, [isSelectedDebtAccount, selectedAccount, rows, state]);
   const monthOneAllocationCards = useMemo(() => {
     const monthOneCashFlow = projection.cashFlow[0];
     const monthOneSnowball = projection.snowballDebug[0];
@@ -1443,36 +1482,10 @@ function App() {
 
   const currentTourStep = tourActive ? tourSteps[tourStepIndex] : null;
 
-  const applyTourDefaultsForCurrentStep = (): void => {
-    if (!currentTourStep) {
-      return;
-    }
-
-    if (currentTourStep.id !== 'account-menu-start-date') {
-      return;
-    }
-
-    const firstAccount = state.accounts[0];
-    if (!firstAccount || firstAccount.type !== 'debt') {
-      return;
-    }
-
-    if (firstAccount.amortizedStartDate && firstAccount.amortizedStartDate.trim().length > 0) {
-      return;
-    }
-
-    updateAccount(firstAccount.id, (prev) => ({
-      ...prev,
-      amortizedStartDate: defaultTourAmortizationStartDate,
-    }));
-  };
-
   const goToNextTourStep = (): void => {
     if (!tourActive) {
       return;
     }
-
-    applyTourDefaultsForCurrentStep();
 
     if (tourStepIndex >= tourSteps.length - 1) {
       closeTour('completed');
@@ -1625,12 +1638,6 @@ function App() {
       }
     }
 
-    if (step.beforeEnter.ensureMortgageFields) {
-      const firstAccount = state.accounts[0];
-      if (firstAccount?.type === 'debt' && !firstAccount.amortized) {
-        updateAccount(firstAccount.id, (prev) => ({ ...prev, amortized: true }));
-      }
-    }
   };
 
   const resolveTourTarget = async (step: TourStep): Promise<HTMLElement | null> => {
@@ -1915,19 +1922,30 @@ function App() {
   const activeInfoDefinition = activeInfoKey
     ? FIELD_DEFINITIONS[activeInfoKey] ?? 'This field controls how the planner uses this value in calculations.'
     : '';
+  const isTourDataTarget = (dataTourId: string): boolean =>
+    Boolean(tourActive && currentTourStep?.target.dataTourId === dataTourId);
+  const balanceSectionFocused = Boolean(tourActive && currentTourStep?.section === 'balances');
 
   return (
     <div
       className={`min-h-screen ${themeMode === 'light' ? 'theme-light bg-slate-100 text-slate-900' : 'bg-slate-950 text-slate-100'} ${tourActive ? 'tour-active-root' : ''}`}
     >
+      {optimizePreview ? <div aria-hidden="true" className="optimize-preview-glow" /> : null}
       <div className="mx-auto max-w-[1550px] p-4 md:p-6">
         <header className="mb-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
           <div className="flex items-start justify-between gap-4">
-            <div>
-              <h1 className="text-2xl font-semibold tracking-tight">Wealth Trajectory Planner</h1>
-              <p className="mt-2 text-sm text-slate-300">
-                Monthly simulation with unified cash-flow allocation, debt snowballing, and scheduled events.
-              </p>
+            <div className="flex items-start gap-3">
+              <img
+                src="/large_icon.png"
+                alt="Synaptic Software logo"
+                className="h-[3.75rem] w-auto rounded-md object-contain"
+              />
+              <div>
+                <h1 className="text-2xl font-semibold tracking-tight">Wealth Trajectory Planner</h1>
+                <p className="mt-2 text-sm text-slate-300">
+                  Monthly simulation with unified cash-flow allocation, debt snowballing, and scheduled events.
+                </p>
+              </div>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -1972,7 +1990,7 @@ function App() {
 
         <section className="grid gap-5 xl:grid-cols-[2fr_1fr]">
           <div className="space-y-5">
-            <div className={`min-w-[250px] rounded-2xl border border-slate-800 bg-slate-900/60 p-4 ${currentTourStep?.section === 'balances' ? 'tour-focus' : ''}`}>
+            <div className="min-w-[250px] rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <button
                 type="button"
                 className="mb-3 flex items-center gap-2 text-left"
@@ -2087,7 +2105,10 @@ function App() {
                         </div>
                       </div>
                       <div className="rounded-xl border border-cyan-900/70 bg-slate-950/50 p-3" data-testid="month1-snowball-card">
-                        <div className="text-xs uppercase tracking-wide text-cyan-300">Left For Snowball</div>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="text-xs uppercase tracking-wide text-cyan-300">Left For Snowball</div>
+                          <InfoButton onClick={() => openInfo('left_for_snowball')} ariaLabel="Left For Snowball info" />
+                        </div>
                         <div className={`mt-1 text-xl font-semibold ${signedValueClass(monthOneAllocationCards.leftForSnowball)}`} data-testid="month1-left-for-snowball">
                           {formatCurrency(monthOneAllocationCards.leftForSnowball)}
                         </div>
@@ -2159,6 +2180,7 @@ function App() {
                 </button>
                 <div className="flex items-center justify-center gap-4 md:justify-self-center">
                   <button
+                    data-tour-id="tour-accounts-optimize-button"
                     className="rounded-lg border border-cyan-700 px-3 py-1.5 text-sm text-cyan-200 hover:bg-cyan-950/30 disabled:cursor-not-allowed disabled:opacity-40"
                     type="button"
                     onClick={openOptimizerPreview}
@@ -2464,7 +2486,7 @@ function App() {
                             <div
                               ref={menuRef}
                               style={{ left: menuPosition.left, top: menuPosition.top, width: menuSize.width }}
-                              className={`fixed max-h-[calc(100vh-16px)] overflow-y-auto overscroll-contain rounded-lg border border-slate-700 bg-slate-900 p-3 shadow-xl ${tourActive ? 'z-[85]' : 'z-50'}`}
+                              className={`fixed max-h-[calc(100vh-16px)] overflow-y-auto overscroll-contain rounded-lg border border-slate-700 bg-slate-900 p-3 shadow-xl ${tourActive ? 'z-[93]' : 'z-50'}`}
                             >
                             <div className="mb-3 flex items-center justify-between gap-2 border-b border-slate-700 pb-2">
                               <div className="min-w-0 truncate text-sm font-semibold text-slate-100">{account.name || 'Account'}</div>
@@ -3100,11 +3122,12 @@ function App() {
                   </label>
                 </div>
               </div>
-              <div className={`mt-3 grid gap-3 md:grid-cols-3 ${isSelectedMortgageAccount ? 'xl:grid-cols-8' : 'xl:grid-cols-7'}`}>
+              <div className={`mt-3 grid gap-3 md:grid-cols-3 ${isSelectedDebtAccount ? 'xl:grid-cols-8' : 'xl:grid-cols-7'}`}>
                 <MetricCard label="Start Balance" value={formatCurrency(metrics.startBalance)} />
                 <MetricCard label="End Balance" value={formatCurrency(metrics.endBalance)} />
                 <MetricCard label="End Balance (Real)" value={formatCurrency(metrics.endBalanceReal)} />
                 <MetricCard label="Total Events" value={formatCurrency(metrics.totalEvents)} />
+                {isSelectedDebtAccount ? <MetricCard label="Payoff Date" value={debtPayoffDateLabel} /> : null}
                 {!isSelectedMortgageAccount ? (
                   <>
                     <MetricCard label="Total Interest" value={formatCurrency(metrics.totalInterest)} />
@@ -3192,6 +3215,17 @@ function App() {
             </section>
 
             <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+              <h2 className="mb-2 text-lg font-medium">Assumptions</h2>
+              <ul className="space-y-1 text-sm text-slate-300">
+                <li>Monthly cash-flow simulation with per-account monthly/daily compounding.</li>
+                <li>Inflation fixed at 5%.</li>
+                <li>Debt balances are positive amounts owed.</li>
+                <li>Debt credits reduce debt and are floored at $0.</li>
+                <li>Debt pool starts from leftover cash flow: Income - Tithing - Bills - Consumables.</li>
+              </ul>
+            </section>
+
+            <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <h2 className="mb-3 text-lg font-medium">Persistence</h2>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -3219,17 +3253,22 @@ function App() {
           </div>
 
           <aside className="space-y-5 xl:sticky xl:top-4 xl:self-start xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto">
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+            <div className={`rounded-2xl border border-slate-800 bg-slate-900/60 p-4 ${balanceSectionFocused ? 'tour-focus' : ''}`}>
               <div className="mb-3 flex items-center justify-between gap-3">
                 <h2 className="text-lg font-medium">End Balances ({state.projectionYears}y)</h2>
-                <label className="text-xs uppercase tracking-wide text-slate-400">
+                <label
+                  className={`text-xs uppercase tracking-wide text-slate-400 ${
+                    isTourDataTarget('tour-balances-years-input') ? 'tour-focus' : ''
+                  }`}
+                >
                   <span className="flex items-start justify-between gap-2">
                     <span>Years</span>
                     <InfoButton onClick={() => openInfo('projection_years')} ariaLabel="Projection Years info" />
                   </span>
                   <input
                     aria-label="Projection Years"
-                    className="mt-1 w-24 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                    data-tour-id="tour-balances-years-input"
+                    className={`mt-1 w-24 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm ${isTourDataTarget('tour-balances-years-input') ? 'tour-focus' : ''}`}
                     type="number"
                     step="1"
                     min={1}
@@ -3259,7 +3298,7 @@ function App() {
                         active
                           ? 'border-cyan-400 bg-cyan-950/30'
                           : 'border-slate-700 bg-slate-950/40 hover:border-slate-500'
-                      }`}
+                      } ${isTourDataTarget(`tour-balance-card-${balanceIndex}`) ? 'tour-focus' : ''}`}
                       onClick={() => setSelectedAccountId(item.accountId)}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -3277,19 +3316,12 @@ function App() {
               </div>
             </div>
 
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
-              <h2 className="mb-2 text-lg font-medium">Assumptions</h2>
-              <ul className="space-y-1 text-sm text-slate-300">
-                <li>Monthly cash-flow simulation with per-account monthly/daily compounding.</li>
-                <li>Inflation fixed at 5%.</li>
-                <li>Debt balances are positive amounts owed.</li>
-                <li>Debt credits reduce debt and are floored at $0.</li>
-                <li>Debt pool starts from leftover cash flow: Income - Tithing - Bills - Consumables.</li>
-              </ul>
-            </div>
-
           </aside>
         </section>
+
+        <footer className="mt-6 border-t border-slate-800/70 pt-4 text-center text-xs text-slate-400">
+          Copyright © {new Date().getFullYear()} Synaptic Software. All rights reserved.
+        </footer>
 
         {showTermsModal ? (
           <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
@@ -3320,10 +3352,10 @@ function App() {
 
         {tourActive && currentTourStep ? (
           <>
-            <div className="pointer-events-none fixed inset-0 z-[75] bg-slate-950/45 backdrop-blur-[1px]" />
+            <div className={`pointer-events-none fixed inset-0 z-[75] ${balanceSectionFocused ? 'bg-slate-950/25' : 'bg-slate-950/45'}`} />
             {tourTargetRect ? (
               <div
-                className="pointer-events-none fixed z-[88] rounded-lg border-2 border-cyan-300 shadow-[0_0_0_9999px_rgba(2,6,23,0.35)]"
+                className="pointer-events-none fixed z-[94] rounded-lg border-2 border-cyan-300 shadow-[0_0_0_9999px_rgba(2,6,23,0.35)]"
                 style={{
                   top: Math.max(0, tourTargetRect.top - 6),
                   left: Math.max(0, tourTargetRect.left - 6),
@@ -3332,7 +3364,7 @@ function App() {
                 }}
               />
             ) : null}
-            <div className="tour-panel fixed inset-x-0 bottom-4 z-[80] flex justify-center px-4">
+            <div className="tour-panel fixed inset-x-0 bottom-4 z-[95] flex justify-center px-4">
               <div className="w-full max-w-3xl rounded-2xl border border-cyan-800 bg-slate-900 p-4 shadow-2xl">
                 <div className="flex items-start justify-between gap-4">
                   <div>

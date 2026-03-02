@@ -12,7 +12,6 @@ export interface TourBeforeEnter {
   openAccountMenu?: boolean;
   ensureFirstEvent?: boolean;
   eventFrequency?: ScheduledEvent['frequency'];
-  ensureMortgageFields?: boolean;
 }
 
 export interface TourStep {
@@ -178,7 +177,8 @@ export const buildTourSteps = (context: TourBuildContext): TourStep[] => {
       step({
         id: 'account-menu-mortgage',
         title: 'Mortgage Toggle',
-        description: 'Enable mortgage mode to use amortization schedule settings.',
+        description:
+          'Enable mortgage mode when this account is a mortgage. Required mortgage settings are start date, origination amount, term years, and escrow monthly.',
         target: { dataTourId: 'tour-account-menu-0-mortgage' },
         section: 'accounts',
         required: true,
@@ -192,42 +192,6 @@ export const buildTourSteps = (context: TourBuildContext): TourStep[] => {
         section: 'accounts',
         required: true,
         beforeEnter: { section: 'accounts', openAccountMenu: true },
-      }),
-      step({
-        id: 'account-menu-start-date',
-        title: 'Mortgage Start Date',
-        description: 'Sets when amortization starts for mortgage calculations.',
-        target: { dataTourId: 'tour-account-menu-0-start-date' },
-        section: 'accounts',
-        required: false,
-        beforeEnter: { section: 'accounts', openAccountMenu: true, ensureMortgageFields: true },
-      }),
-      step({
-        id: 'account-menu-origination',
-        title: 'Origination Amount',
-        description: 'Original loan amount used to calculate the amortization schedule.',
-        target: { dataTourId: 'tour-account-menu-0-origination' },
-        section: 'accounts',
-        required: false,
-        beforeEnter: { section: 'accounts', openAccountMenu: true, ensureMortgageFields: true },
-      }),
-      step({
-        id: 'account-menu-term-years',
-        title: 'Term Years',
-        description: 'Mortgage length in years used by amortization math.',
-        target: { dataTourId: 'tour-account-menu-0-term-years' },
-        section: 'accounts',
-        required: false,
-        beforeEnter: { section: 'accounts', openAccountMenu: true, ensureMortgageFields: true },
-      }),
-      step({
-        id: 'account-menu-escrow',
-        title: 'Escrow Monthly',
-        description: 'Escrow cash outflow is tracked separately from principal and interest.',
-        target: { dataTourId: 'tour-account-menu-0-escrow' },
-        section: 'accounts',
-        required: false,
-        beforeEnter: { section: 'accounts', openAccountMenu: true, ensureMortgageFields: true },
       }),
     );
   }
@@ -272,47 +236,21 @@ export const buildTourSteps = (context: TourBuildContext): TourStep[] => {
     step({
       id: 'events-frequency',
       title: 'Scheduled Event Frequency',
-      description: 'Frequency controls which timing fields are used.',
+      description:
+        'Frequency can be switched between Monthly, Yearly, or One Time depending on how often you want the event to apply.',
       target: { dataTourId: 'tour-event-row-0-frequency' },
       section: 'events',
       required: true,
       beforeEnter: { section: 'events', ensureFirstEvent: true },
     }),
     step({
-      id: 'events-start-after',
-      title: 'Start After',
-      description: 'For recurring events, this sets how many months from now the event starts.',
-      target: { dataTourId: 'tour-event-row-0-start-after' },
-      section: 'events',
-      required: false,
-      beforeEnter: { section: 'events', ensureFirstEvent: true, eventFrequency: 'monthly' },
-    }),
-    step({
-      id: 'events-duration',
-      title: 'Duration',
-      description: 'Controls how long a recurring event remains active.',
-      target: { dataTourId: 'tour-event-row-0-duration' },
-      section: 'events',
-      required: false,
-      beforeEnter: { section: 'events', ensureFirstEvent: true, eventFrequency: 'monthly' },
-    }),
-    step({
-      id: 'events-month-of-year',
-      title: 'Month Of Year',
-      description: 'For yearly events, choose the month in which the event occurs.',
-      target: { dataTourId: 'tour-event-row-0-month-of-year' },
-      section: 'events',
-      required: false,
-      beforeEnter: { section: 'events', ensureFirstEvent: true, eventFrequency: 'yearly' },
-    }),
-    step({
-      id: 'events-occurs-after',
-      title: 'Occurs After',
-      description: 'For one-time events, choose the month offset from the projection start.',
-      target: { dataTourId: 'tour-event-row-0-occurs-after' },
-      section: 'events',
-      required: false,
-      beforeEnter: { section: 'events', ensureFirstEvent: true, eventFrequency: 'one_time' },
+      id: 'balances-years',
+      title: 'Projection Years',
+      description:
+        'This sets how far out the model runs. It also changes optimizer scoring and end balances because all outcomes use this horizon.',
+      target: { dataTourId: 'tour-balances-years-input', ariaLabel: 'Projection Years' },
+      section: 'balances',
+      required: true,
     }),
     step({
       id: 'balances-selection',
@@ -321,6 +259,16 @@ export const buildTourSteps = (context: TourBuildContext): TourStep[] => {
       target: { dataTourId: 'tour-balance-card-0' },
       section: 'balances',
       required: true,
+    }),
+    step({
+      id: 'accounts-optimize',
+      title: 'Optimize Button',
+      description:
+        'Optimize runs candidate scenarios to rebalance monthly amounts and show stronger debt/asset tradeoffs before you apply.',
+      target: { dataTourId: 'tour-accounts-optimize-button' },
+      section: 'accounts',
+      required: true,
+      beforeEnter: { section: 'accounts' },
     }),
   );
 

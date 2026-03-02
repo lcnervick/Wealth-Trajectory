@@ -41,19 +41,17 @@ describe('buildTourSteps', () => {
     expect(ids[0]).toBe('cashflow-income');
     expect(ids).toContain('cashflow-consumables-mode');
     expect(ids).toContain('accounts-actions');
+    expect(ids).toContain('accounts-optimize');
     expect(ids).toContain('events-frequency');
-    expect(ids[ids.length - 1]).toBe('balances-selection');
+    expect(ids).toContain('balances-years');
+    expect(ids[ids.length - 1]).toBe('accounts-optimize');
   });
 
-  it('includes debt-only and mortgage settings steps when first account is debt', () => {
+  it('includes debt-only steps when first account is debt', () => {
     const ids = buildTourSteps({ firstAccount: debtAccount }).map((step) => step.id);
 
     expect(ids).toContain('account-menu-mortgage');
     expect(ids).toContain('account-menu-snowball');
-    expect(ids).toContain('account-menu-start-date');
-    expect(ids).toContain('account-menu-origination');
-    expect(ids).toContain('account-menu-term-years');
-    expect(ids).toContain('account-menu-escrow');
   });
 
   it('skips debt-only and mortgage-only steps when first account is non-debt', () => {
@@ -61,9 +59,5 @@ describe('buildTourSteps', () => {
 
     expect(ids).not.toContain('account-menu-mortgage');
     expect(ids).not.toContain('account-menu-snowball');
-    expect(ids).not.toContain('account-menu-start-date');
-    expect(ids).not.toContain('account-menu-origination');
-    expect(ids).not.toContain('account-menu-term-years');
-    expect(ids).not.toContain('account-menu-escrow');
   });
 });
