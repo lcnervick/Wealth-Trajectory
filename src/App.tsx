@@ -1,6 +1,6 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent, DragEvent } from 'react';
+import type { ChangeEvent, DragEvent, FocusEvent } from 'react';
 import { createDefaultPlannerState } from './planner/defaults';
 import { clampPercent, formatCurrency, formatNumber, toNumber } from './planner/format';
 import { buildOptimizeCandidates } from './planner/optimizer';
@@ -20,11 +20,13 @@ import { validatePlannerState } from './planner/validation';
 import optimizerPhrases from './data/optimizer-phrases.json';
 import {
   ensureGrandfathering,
+  ONBOARDING_STORAGE_KEY,
   saveOnboardingState,
   shouldAutoStartTour,
   shouldShowTerms,
 } from './onboarding/storage';
 import type { OnboardingState } from './onboarding/storage';
+import { introContent } from './onboarding/intro-content';
 import { buildTourSteps } from './onboarding/tour';
 import type { TourStep } from './onboarding/tour';
 
@@ -34,6 +36,8 @@ const plannerStorageKey = getStorageKey();
 const tourTargetRetryAttempts = 10;
 const tourTargetRetryDelayMs = 80;
 const payoffProjectionMaxYears = 100;
+const tourMinRecommendedWidthPx = 1080;
+const appIconSrc = `${import.meta.env.BASE_URL}large_icon_small.png`;
 
 interface TourTargetRect {
   top: number;
@@ -861,6 +865,16 @@ const hasPersistedPlannerData = (): boolean => {
   }
 };
 
+const shouldShowFirstRunIntro = (): boolean => {
+  try {
+    const plannerExists = localStorage.getItem(plannerStorageKey) !== null;
+    const onboardingExists = localStorage.getItem(ONBOARDING_STORAGE_KEY) !== null;
+    return !plannerExists && !onboardingExists;
+  } catch {
+    return false;
+  }
+};
+
 const findByAriaLabel = (label: string): HTMLElement | null => {
   const matches = document.querySelectorAll<HTMLElement>('[aria-label]');
   for (const match of matches) {
@@ -883,6 +897,7 @@ const getTargetRect = (element: HTMLElement): TourTargetRect => {
 
 function App() {
   const initOnboarding = (): OnboardingState => ensureGrandfathering(hasPersistedPlannerData());
+  const initShowIntroModal = (): boolean => shouldShowFirstRunIntro();
   const [themeMode, setThemeMode] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem(themeStorageKey);
     if (saved === 'light' || saved === 'dark') {
@@ -892,7 +907,11 @@ function App() {
     return 'dark';
   });
   const [onboarding, setOnboarding] = useState<OnboardingState>(initOnboarding);
-  const [showTermsModal, setShowTermsModal] = useState<boolean>(() => shouldShowTerms(initOnboarding()));
+  const [showIntroModal, setShowIntroModal] = useState<boolean>(initShowIntroModal);
+  const [showTermsModal, setShowTermsModal] = useState<boolean>(
+    () => shouldShowTerms(initOnboarding()) && !initShowIntroModal(),
+  );
+  const [showTourViewportWarningModal, setShowTourViewportWarningModal] = useState<boolean>(false);
   const [pendingTourAfterTerms, setPendingTourAfterTerms] = useState<boolean>(() => shouldShowTerms(initOnboarding()));
   const [tourActive, setTourActive] = useState<boolean>(false);
   const [tourSteps, setTourSteps] = useState<TourStep[]>([]);
@@ -901,6 +920,7 @@ function App() {
   const [tourNotices, setTourNotices] = useState<string[]>([]);
   const [tourAddedEventId, setTourAddedEventId] = useState<string | null>(null);
   const [state, setState] = useState<PlannerState>(() => loadPlannerState());
+  const [warningSnapshot, setWarningSnapshot] = useState<PlannerState>(() => clonePlannerState(state));
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [metricsView, setMetricsView] = useState<MetricsView>('monthly');
   const [optimizePreview, setOptimizePreview] = useState<OptimizePreviewState | null>(null);
@@ -999,6 +1019,7 @@ function App() {
   }, []);
 
   const projection = useMemo(() => runProjection(state), [state]);
+  const warningProjection = useMemo(() => runProjection(warningSnapshot), [warningSnapshot]);
 
   const endBalances = useMemo(
     () => getAccountEndBalances(projection, state.projectionYears * 12),
@@ -1040,7 +1061,7 @@ function App() {
 
     tourAutoStartRef.current = true;
     setPendingTourAfterTerms(false);
-    openTour();
+    requestTourStart();
   }, [onboarding, showTermsModal, tourActive]);
 
   useEffect(() => () => clearTourFocus(), []);
@@ -1205,9 +1226,9 @@ function App() {
   }, [mortgageRows, rows]);
 
   const warnings = useMemo(() => {
-    const allWarnings = [...validatePlannerState(state), ...projection.warnings];
+    const allWarnings = [...validatePlannerState(warningSnapshot), ...warningProjection.warnings];
     return [...new Set(allWarnings)];
-  }, [state, projection.warnings]);
+  }, [warningSnapshot, warningProjection.warnings]);
   const notificationMessages = useMemo(() => [...warnings, ...tourNotices], [warnings, tourNotices]);
   const visibleWarnings = useMemo(
     () => (tourActive ? [] : notificationMessages.filter((warning) => !dismissedWarnings.includes(warning))),
@@ -1278,6 +1299,18 @@ function App() {
     setTourActive(true);
   };
 
+  const shouldWarnForTourViewport = (): boolean =>
+    import.meta.env.MODE !== 'test' && window.innerWidth < tourMinRecommendedWidthPx;
+
+  const requestTourStart = (): void => {
+    if (shouldWarnForTourViewport()) {
+      setShowTourViewportWarningModal(true);
+      return;
+    }
+
+    openTour();
+  };
+
   const addTourNotice = (message: string): void => {
     setTourNotices((prev) => (prev.includes(message) ? prev : [...prev, message]));
   };
@@ -1322,6 +1355,21 @@ function App() {
 
   const updateState = (updater: (prev: PlannerState) => PlannerState): void => {
     setState((prev) => updater(prev));
+  };
+
+  const commitWarningSnapshot = (): void => {
+    setWarningSnapshot(clonePlannerState(state));
+  };
+
+  const handleInputBlurCapture = (event: FocusEvent<HTMLDivElement>): void => {
+    const target = event.target;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLSelectElement ||
+      target instanceof HTMLTextAreaElement
+    ) {
+      commitWarningSnapshot();
+    }
   };
 
   const updateAccount = (id: string, updater: (account: Account) => Account): void => {
@@ -1516,7 +1564,14 @@ function App() {
 
     if (pendingTourAfterTerms || shouldAutoStartTour({ ...onboarding, termsAcceptedAt: new Date().toISOString() })) {
       setPendingTourAfterTerms(false);
-      openTour();
+      requestTourStart();
+    }
+  };
+
+  const continueIntroToTerms = (): void => {
+    setShowIntroModal(false);
+    if (shouldShowTerms(onboarding)) {
+      setShowTermsModal(true);
     }
   };
 
@@ -1526,7 +1581,7 @@ function App() {
       setShowTermsModal(true);
       return;
     }
-    openTour();
+    requestTourStart();
   };
 
   const closeMenu = (): void => {
@@ -1817,6 +1872,7 @@ function App() {
       const text = await file.text();
       const parsed = importPlannerState(text);
       setState(parsed);
+      setWarningSnapshot(clonePlannerState(parsed));
       setImportError('');
     } catch {
       setImportError('Import failed. The file is not valid planner JSON.');
@@ -1838,7 +1894,9 @@ function App() {
   };
 
   const resetDefaults = (): void => {
-    setState(createDefaultPlannerState());
+    const defaults = createDefaultPlannerState();
+    setState(defaults);
+    setWarningSnapshot(clonePlannerState(defaults));
     setImportError('');
   };
 
@@ -1929,6 +1987,7 @@ function App() {
   return (
     <div
       className={`min-h-screen ${themeMode === 'light' ? 'theme-light bg-slate-100 text-slate-900' : 'bg-slate-950 text-slate-100'} ${tourActive ? 'tour-active-root' : ''}`}
+      onBlurCapture={handleInputBlurCapture}
     >
       {optimizePreview ? <div aria-hidden="true" className="optimize-preview-glow" /> : null}
       <div className="mx-auto max-w-[1550px] p-4 md:p-6">
@@ -1936,7 +1995,7 @@ function App() {
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-start gap-3">
               <img
-                src="/large_icon.png"
+                src={appIconSrc}
                 alt="Synaptic Software logo"
                 className="h-[3.75rem] w-auto rounded-md object-contain"
               />
@@ -1988,8 +2047,8 @@ function App() {
           </div>
         ) : null}
 
-        <section className="grid gap-5 xl:grid-cols-[2fr_1fr]">
-          <div className="space-y-5">
+        <section className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_250px] xl:grid-cols-[minmax(0,1fr)_300px]">
+          <div className="order-2 space-y-5 lg:order-1">
             <div className="min-w-[250px] rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
               <button
                 type="button"
@@ -2004,7 +2063,7 @@ function App() {
               {!collapsedSections.cashFlow ? (
                 <div id="cash-flow-section">
                   <div className="grid gap-3 md:grid-cols-2">
-                <label className="text-sm">
+                <label className="text-xs xl:text-sm">
                   <span className="flex items-start justify-between gap-2">
                     <span>Monthly Income (after taxes)</span>
                     <InfoButton onClick={() => openInfo('monthly_income')} ariaLabel="Monthly Income info" />
@@ -2019,7 +2078,7 @@ function App() {
                     onChange={(event) => updateState((prev) => ({ ...prev, incomeMonthly: toNumber(event.target.value) }))}
                   />
                 </label>
-                <label className="text-sm">
+                <label className="text-xs xl:text-sm">
                   <span className="flex items-start justify-between gap-2">
                     <span>Annual Income Growth %</span>
                     <InfoButton onClick={() => openInfo('income_growth_pct')} ariaLabel="Annual Income Growth info" />
@@ -2036,7 +2095,7 @@ function App() {
                     }
                   />
                 </label>
-                <label className="text-sm">
+                <label className="text-xs xl:text-sm">
                   <span className="flex items-start justify-between gap-2">
                     <span>Monthly Bills (not including debts)</span>
                     <InfoButton onClick={() => openInfo('monthly_bills')} ariaLabel="Monthly Bills info" />
@@ -2051,7 +2110,7 @@ function App() {
                     onChange={(event) => updateState((prev) => ({ ...prev, billsMonthly: toNumber(event.target.value) }))}
                   />
                 </label>
-                <label className="text-sm">
+                <label className="text-xs xl:text-sm">
                   <span className="flex items-start justify-between gap-2">
                     <span>Tithing %</span>
                     <InfoButton onClick={() => openInfo('tithing_pct')} ariaLabel="Tithing info" />
@@ -2312,7 +2371,6 @@ function App() {
                 {state.accounts.map((account, accountIndex) => {
                   const amount = getMonthlyAmount(account);
                   const isDropTarget = dropTargetAccountId === account.id && draggedAccountId !== account.id;
-                  const minAmountLabel = 'Min Amount';
                   const typeBadgeClass = accountTypeBadgeClass[account.type];
                   const isDisabledAccount = !account.enabled;
                   const rowLabelClass = `text-xs uppercase tracking-wide ${
@@ -2346,7 +2404,7 @@ function App() {
                             : 'border-slate-800 bg-slate-950/15'
                       }`}
                     >
-                      <div className="grid min-w-[1120px] grid-cols-[auto_minmax(180px,1fr)_150px_120px_150px_150px_auto] items-end gap-2">
+                      <div className="grid min-w-[715px] grid-cols-[auto_minmax(225px,1fr)_120px_120px_120px_auto] items-end gap-2 xl:min-w-[860px] xl:grid-cols-[auto_minmax(260px,1fr)_150px_120px_150px_auto]">
                         <button
                           aria-label={`Drag ${account.name}`}
                           type="button"
@@ -2440,31 +2498,6 @@ function App() {
                             }
                           />
                         </label>
-                        <label className={rowLabelClass}>
-                          <span className="flex items-start justify-between gap-2">
-                            <span>{minAmountLabel}</span>
-                            <InfoButton onClick={() => openInfo('account_min_amount')} ariaLabel={`${minAmountLabel} info`} />
-                          </span>
-                          <input
-                            aria-label={`${minAmountLabel} Inline ${account.id}`}
-                            data-tour-id={`tour-account-row-${accountIndex}-min-amount`}
-                            className={rowInputClass}
-                            type="number"
-                            min={0}
-                            step="1"
-                            value={
-                              account.optimizerMinPaymentMonthly ??
-                              (account.type === 'debt' ? account.monthlyPayment : account.monthlyContribution)
-                            }
-                            onChange={(event) =>
-                              updateAccount(account.id, (prev) => ({
-                                ...prev,
-                                optimizerMinPaymentMonthly: Math.max(0, toNumber(event.target.value)),
-                              }))
-                            }
-                          />
-                        </label>
-
                         <div className="relative mb-0.5">
                           <button
                             aria-label={`Account Actions ${account.id}`}
@@ -2558,6 +2591,31 @@ function App() {
                               </label>
                               <InfoButton onClick={() => openInfo('account_enabled')} ariaLabel="Enabled info" />
                             </div>
+
+                            <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
+                              <span className="flex items-start justify-between gap-2">
+                                <span>Min Amount</span>
+                                <InfoButton onClick={() => openInfo('account_min_amount')} ariaLabel="Min Amount info" />
+                              </span>
+                              <input
+                                aria-label={`Min Amount ${account.id}`}
+                                data-tour-id={`tour-account-menu-${accountIndex}-min-amount`}
+                                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                type="number"
+                                min={0}
+                                step="1"
+                                value={
+                                  account.optimizerMinPaymentMonthly ??
+                                  (account.type === 'debt' ? account.monthlyPayment : account.monthlyContribution)
+                                }
+                                onChange={(event) =>
+                                  updateAccount(account.id, (prev) => ({
+                                    ...prev,
+                                    optimizerMinPaymentMonthly: Math.max(0, toNumber(event.target.value)),
+                                  }))
+                                }
+                              />
+                            </label>
 
                             {account.type === 'debt' ? (
                               <div className="mt-2 flex items-center justify-between gap-2 text-sm text-slate-200">
@@ -3151,7 +3209,7 @@ function App() {
                       <th className="px-3 py-2">{periodLabel}</th>
                       <th className="px-3 py-2">Start</th>
                       {!isSelectedMortgageAccount ? <th className="px-3 py-2">Interest</th> : null}
-                      <th className="px-3 py-2">Contribution/Payment</th>
+                      <th className="px-3 py-2">Payment</th>
                       {isSelectedMortgageAccount ? (
                         <>
                           <th className="px-3 py-2">Interest Paid</th>
@@ -3161,13 +3219,13 @@ function App() {
                       ) : null}
                       <th className="px-3 py-2">Event</th>
                       <th className="px-3 py-2">End</th>
-                      <th className="px-3 py-2">End Real</th>
+                      <th className="hidden px-3 py-2 xl:table-cell">End Real</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800 bg-slate-950/30">
                     {tableRows.map((row) => (
                       <tr key={`${row.accountId}-${row.monthIndex}`}>
-                        <td className="px-3 py-2 text-slate-300">{row.dateLabel}</td>
+                        <td className="px-3 py-2 text-slate-300 text-nowrap">{row.dateLabel}</td>
                         <td className="px-3 py-2">{formatCurrency(row.startBalance)}</td>
                         {!isSelectedMortgageAccount ? <td className="px-3 py-2">{formatCurrency(row.interestDelta)}</td> : null}
                         <td className="px-3 py-2">{formatCurrency(row.contributionOrPayment)}</td>
@@ -3180,7 +3238,7 @@ function App() {
                         ) : null}
                         <td className="px-3 py-2">{formatCurrency(row.eventDelta)}</td>
                         <td className="px-3 py-2">{formatCurrency(row.endBalance)}</td>
-                        <td className="px-3 py-2">{formatCurrency(row.endBalanceReal)}</td>
+                        <td className="hidden px-3 py-2 xl:table-cell">{formatCurrency(row.endBalanceReal)}</td>
                       </tr>
                     ))}
                     {tableRows.length === 0 ? (
@@ -3252,7 +3310,7 @@ function App() {
 
           </div>
 
-          <aside className="space-y-5 xl:sticky xl:top-4 xl:self-start xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto">
+          <aside className="order-1 space-y-5 lg:order-2 lg:sticky lg:top-4 lg:self-start lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:w-full">
             <div className={`rounded-2xl border border-slate-800 bg-slate-900/60 p-4 ${balanceSectionFocused ? 'tour-focus' : ''}`}>
               <div className="mb-3 flex items-center justify-between gap-3">
                 <h2 className="text-lg font-medium">End Balances ({state.projectionYears}y)</h2>
@@ -3323,6 +3381,52 @@ function App() {
           Copyright © {new Date().getFullYear()} Synaptic Software. All rights reserved.
         </footer>
 
+        {showIntroModal ? (
+          <div className="fixed inset-0 z-[91] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-4xl rounded-2xl border border-cyan-800 bg-slate-900 p-6 shadow-2xl">
+              <h2 className="text-2xl font-semibold text-cyan-100">{introContent.title}</h2>
+              <p className="mt-2 text-sm text-slate-200">{introContent.subtitle}</p>
+
+              <div className="mt-4 rounded-xl border border-cyan-900/70 bg-cyan-950/20 p-4">
+                <div className="text-xs uppercase tracking-wide text-cyan-300">{introContent.flowTitle}</div>
+                <div className="mt-3 grid gap-2 md:grid-cols-3">
+                  {introContent.flowSteps.map((step, index) => (
+                    <div key={step} className="rounded-lg border border-cyan-900/60 bg-slate-950/50 p-3">
+                      <div className="text-[11px] uppercase tracking-wide text-cyan-300">Step {index + 1}</div>
+                      <div className="mt-1 text-sm font-medium text-slate-100">{step}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mt-4 grid gap-3 md:grid-cols-3">
+                {introContent.cards.map((card) => (
+                  <div key={card.title} className="rounded-xl border border-slate-800 bg-slate-950/50 p-4">
+                    <div className="text-sm font-semibold text-cyan-100">{card.title}</div>
+                    <div className="mt-1 text-xs text-cyan-300">{card.summary}</div>
+                    <ul className="mt-3 list-disc space-y-1 pl-4 text-sm text-slate-200">
+                      {card.points.map((point) => (
+                        <li key={point}>{point}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+
+              <p className="mt-4 text-sm text-slate-300">{introContent.footerNote}</p>
+              <div className="mt-5 flex justify-end">
+                <button
+                  type="button"
+                  className="rounded-lg border border-cyan-700 bg-cyan-900/30 px-4 py-2 text-sm text-cyan-100 hover:bg-cyan-900/50"
+                  onClick={continueIntroToTerms}
+                >
+                  {introContent.continueLabel}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         {showTermsModal ? (
           <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
             <div className="w-full max-w-2xl rounded-2xl border border-cyan-800 bg-slate-900 p-6 shadow-2xl">
@@ -3344,6 +3448,39 @@ function App() {
                   onClick={acceptTermsAndContinue}
                 >
                   I Understand and Continue
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {showTourViewportWarningModal ? (
+          <div className="fixed inset-0 z-[89] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-xl rounded-2xl border border-amber-700 bg-slate-900 p-6 shadow-2xl">
+              <h2 className="text-lg font-semibold text-amber-200">Best On Larger Screens</h2>
+              <p className="mt-2 text-sm text-slate-200">
+                This tool needs a larger footprint and is best viewed on a desktop browser or tablet.
+              </p>
+              <p className="mt-2 text-sm text-slate-300">
+                Your current screen width is below {tourMinRecommendedWidthPx}px, so parts of the guided tour may be harder to use.
+              </p>
+              <div className="mt-5 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  className="rounded-lg border border-slate-600 px-3 py-1.5 text-sm text-slate-200 hover:bg-slate-800"
+                  onClick={() => setShowTourViewportWarningModal(false)}
+                >
+                  Cancel Tour
+                </button>
+                <button
+                  type="button"
+                  className="rounded-lg border border-amber-700 bg-amber-950/30 px-3 py-1.5 text-sm text-amber-200 hover:bg-amber-900/40"
+                  onClick={() => {
+                    setShowTourViewportWarningModal(false);
+                    openTour();
+                  }}
+                >
+                  Continue Anyway
                 </button>
               </div>
             </div>
@@ -3488,7 +3625,7 @@ function ValueModeField({
   const inputId = `${label.toLowerCase().replace(/\s+/g, '-')}-value-input`;
 
   return (
-    <div className="text-sm">
+    <div className="text-xs xl:text-sm">
       <div className="flex items-start justify-between gap-2">
         <label htmlFor={inputId}>{label}</label>
         <InfoButton onClick={onInfo} ariaLabel={`${label} info`} />

@@ -55,16 +55,19 @@ describe('App', () => {
     localStorage.clear();
   });
 
-  it('shows mandatory terms on first load with no prior planner state', () => {
+  it('shows first-run intro before terms on first load with no prior planner state', () => {
     render(<App />);
-    expect(screen.getByText('Before You Use This Planner')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'I Understand and Continue' })).toBeInTheDocument();
+    expect(screen.getByText('What This Tool Does')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeInTheDocument();
+    expect(screen.queryByText('Before You Use This Planner')).not.toBeInTheDocument();
   });
 
   it('accepting terms starts the guided setup tour for new users', async () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByText('Before You Use This Planner')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'I Understand and Continue' }));
     expect(await screen.findByText('Guided Setup')).toBeInTheDocument();
     expect(screen.getByText(/Step 1 of/i)).toBeInTheDocument();
@@ -930,7 +933,8 @@ describe('App', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    const floorInput = screen.getByLabelText('Min Amount Inline debt-a');
+    await user.click(screen.getByRole('button', { name: 'Account Actions debt-a' }));
+    const floorInput = await screen.findByLabelText('Min Amount debt-a');
     expect(floorInput).toHaveValue(450);
 
     await user.clear(floorInput);

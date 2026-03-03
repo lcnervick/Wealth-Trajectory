@@ -129,10 +129,10 @@ export const buildTourSteps = (context: TourBuildContext): TourStep[] => {
       id: 'accounts-min-amount',
       title: 'Min Amount',
       description: 'This is the optimizer floor for this account when exploring candidates.',
-      target: { dataTourId: 'tour-account-row-0-min-amount' },
+      target: { dataTourId: 'tour-account-menu-0-min-amount' },
       section: 'accounts',
       required: true,
-      beforeEnter: { section: 'accounts' },
+      beforeEnter: { section: 'accounts', openAccountMenu: true },
     }),
     step({
       id: 'accounts-actions',
