@@ -1,4 +1,5 @@
 import type { PlannerState } from './types';
+import { EXTREME_ASSUMPTION_LIMITS } from './limits';
 
 const finite = (value: number): boolean => Number.isFinite(value);
 
@@ -35,6 +36,25 @@ export const validatePlannerState = (state: PlannerState): string[] => {
 
   if (state.consumablesMode === 'percent_income' && (state.consumablesValue < 0 || state.consumablesValue > 100)) {
     warnings.push('Consumables percent should be between 0 and 100.');
+  }
+
+  if (state.projectionYears >= EXTREME_ASSUMPTION_LIMITS.projectionYears) {
+    warnings.push(
+      `Projection horizon is very long (${state.projectionYears} years). Long-range results can be highly sensitive to assumptions.`,
+    );
+  }
+
+  if (Math.abs(state.incomeAnnualGrowthPct) >= EXTREME_ASSUMPTION_LIMITS.incomeAnnualGrowthPct) {
+    warnings.push(
+      `Annual income growth is extreme (${state.incomeAnnualGrowthPct}%). Verify this assumption because it strongly impacts results.`,
+    );
+  }
+
+  if (
+    Math.abs(state.incomeMonthly) >= EXTREME_ASSUMPTION_LIMITS.monthlyCashFlow ||
+    Math.abs(state.billsMonthly) >= EXTREME_ASSUMPTION_LIMITS.monthlyCashFlow
+  ) {
+    warnings.push('One or more monthly cash-flow values are extremely large. Double-check for extra zeros or unit mistakes.');
   }
 
   for (const account of state.accounts) {
@@ -89,6 +109,16 @@ export const validatePlannerState = (state: PlannerState): string[] => {
     if (typeof account.snowballEnabled !== 'boolean') {
       warnings.push(`Account "${account.name}" has invalid snowball setting.`);
     }
+
+    if (Math.abs(account.annualRatePct) >= EXTREME_ASSUMPTION_LIMITS.absRatePct) {
+      warnings.push(`Account "${account.name}" has an extreme annual rate (${account.annualRatePct}%). Verify this assumption.`);
+    }
+
+    if (Math.abs(account.startingBalance) >= EXTREME_ASSUMPTION_LIMITS.accountBalance) {
+      warnings.push(
+        `Account "${account.name}" has a very large balance (${account.startingBalance}). Verify account scale and currency units.`,
+      );
+    }
   }
 
   for (const event of state.events) {
@@ -102,6 +132,10 @@ export const validatePlannerState = (state: PlannerState): string[] => {
 
     if (event.frequency === 'one_time' && event.oneTimeMonthIndex !== undefined && event.oneTimeMonthIndex < 0) {
       warnings.push(`Event "${event.name}" one-time offset must be 0 or greater.`);
+    }
+
+    if (Math.abs(event.amount) >= EXTREME_ASSUMPTION_LIMITS.eventAmount) {
+      warnings.push(`Event "${event.name}" amount is extremely large. Confirm value and frequency are intentional.`);
     }
   }
 

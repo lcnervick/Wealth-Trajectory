@@ -72,7 +72,7 @@ const accountMinAmount = (account: Account): number =>
     0,
     finiteOr(
       account.optimizerMinPaymentMonthly,
-      account.type === 'debt' ? Math.max(0, account.monthlyPayment) : Math.max(0, account.monthlyContribution),
+      account.type === 'debt' ? Math.max(0, account.monthlyPayment) : 0,
     ),
   );
 const debtOptimizerFloor = (account: Account): number => {

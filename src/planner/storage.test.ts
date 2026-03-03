@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { exportPlannerState, importPlannerState } from './storage';
+import { exportPlannerState, importPlannerState, importPlannerStateWithReport } from './storage';
+import { HARD_LIMITS } from './limits';
 import type { PlannerState } from './types';
 
 const sampleState: PlannerState = {
@@ -119,5 +120,34 @@ describe('storage import/export', () => {
     expect(imported.optimizerSettings?.amountStep).toBe(50);
     expect(imported.optimizerSettings?.runtimeBudgetMs).toBe(500);
     expect(imported.accounts[0].optimizerMinPaymentMonthly).toBe(0);
+  });
+
+  it('clamps unsafe ranges and reports adjustments on import', () => {
+    const raw = JSON.stringify({
+      schemaVersion: 1,
+      state: {
+        ...sampleState,
+        projectionYears: 9999,
+        incomeMonthly: 9_999_999_999,
+        accounts: Array.from({ length: HARD_LIMITS.maxAccounts + 2 }, (_, index) => ({
+          ...sampleState.accounts[0],
+          id: `acc-${index}`,
+          name: `Account ${index}`,
+          annualRatePct: 9999,
+        })),
+      },
+    });
+
+    const imported = importPlannerStateWithReport(raw);
+    expect(imported.state.projectionYears).toBe(HARD_LIMITS.maxProjectionYears);
+    expect(imported.state.incomeMonthly).toBe(HARD_LIMITS.maxAbsMoney);
+    expect(imported.state.accounts.length).toBe(HARD_LIMITS.maxAccounts);
+    expect(imported.state.accounts[0].annualRatePct).toBe(HARD_LIMITS.maxAbsRatePct);
+    expect(imported.notices.length).toBeGreaterThan(0);
+  });
+
+  it('rejects oversized import payloads', () => {
+    const oversized = 'x'.repeat(HARD_LIMITS.maxImportBytes + 1);
+    expect(() => importPlannerStateWithReport(oversized)).toThrow(/too large/i);
   });
 });

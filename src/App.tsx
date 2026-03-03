@@ -5,7 +5,14 @@ import { createDefaultPlannerState } from './planner/defaults';
 import { clampPercent, formatCurrency, formatNumber, toNumber } from './planner/format';
 import { buildOptimizeCandidates } from './planner/optimizer';
 import { getAccountEndBalances, getAccountRows, runProjection } from './planner/projection';
-import { exportPlannerState, getStorageKey, importPlannerState, loadPlannerState, savePlannerState } from './planner/storage';
+import {
+  exportPlannerState,
+  getStorageKey,
+  importPlannerStateWithReport,
+  loadPlannerState,
+  sanitizePlannerState,
+  savePlannerState,
+} from './planner/storage';
 import type {
   Account,
   ConsumablesMode,
@@ -14,6 +21,7 @@ import type {
   ProjectionRow,
   ScheduledEvent,
 } from './planner/types';
+import { HARD_LIMITS } from './planner/limits';
 import type { OptimizeCandidate } from './planner/optimizer';
 import { uid } from './planner/uid';
 import { validatePlannerState } from './planner/validation';
@@ -934,13 +942,18 @@ function App() {
   const [optimizerProgressStarted, setOptimizerProgressStarted] = useState<boolean>(false);
   const [undoSnapshot, setUndoSnapshot] = useState<PlannerState | null>(null);
   const [importError, setImportError] = useState<string>('');
+  const [importNotice, setImportNotice] = useState<string>('');
   const [draggedAccountId, setDraggedAccountId] = useState<string>('');
   const [dropTargetAccountId, setDropTargetAccountId] = useState<string>('');
   const [openMenuAccountId, setOpenMenuAccountId] = useState<string>('');
+  const [numberDrafts, setNumberDrafts] = useState<Record<string, string>>({});
   const [menuPosition, setMenuPosition] = useState<PopoverPosition>({ left: 8, top: 8 });
   const [menuSize, setMenuSize] = useState<MenuSize>({ width: 252, height: 315 });
   const [activeInfoKey, setActiveInfoKey] = useState<string | null>(null);
   const [dismissedWarnings, setDismissedWarnings] = useState<string[]>([]);
+  const [isLargeScreen, setIsLargeScreen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true,
+  );
   const [collapsedSections, setCollapsedSections] = useState<{
     cashFlow: boolean;
     accounts: boolean;
@@ -1119,6 +1132,18 @@ function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const onResize = (): void => {
+      setIsLargeScreen(window.innerWidth >= 1280);
+    };
+
+    onResize();
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+    };
+  }, []);
+
   const selectedAccount = useMemo(
     () => state.accounts.find((account) => account.id === selectedAccountId),
     [selectedAccountId, state.accounts],
@@ -1258,10 +1283,12 @@ function App() {
   const closeTour = (status?: 'skipped' | 'completed'): void => {
     clearTourFocus();
     if (tourAddedEventId) {
-      setState((prev) => ({
-        ...prev,
-        events: prev.events.filter((eventItem) => eventItem.id !== tourAddedEventId),
-      }));
+      setState((prev) =>
+        sanitizePlannerState({
+          ...prev,
+          events: prev.events.filter((eventItem) => eventItem.id !== tourAddedEventId),
+        }),
+      );
     }
     setTourAddedEventId(null);
     setTourActive(false);
@@ -1354,7 +1381,27 @@ function App() {
   }, [optimizePreview, selectedOptimizeCandidate]);
 
   const updateState = (updater: (prev: PlannerState) => PlannerState): void => {
-    setState((prev) => updater(prev));
+    setState((prev) => sanitizePlannerState(updater(prev)));
+  };
+
+  const getNumberInputValue = (draftKey: string, value: number): string | number =>
+    Object.prototype.hasOwnProperty.call(numberDrafts, draftKey) ? numberDrafts[draftKey] ?? '' : value;
+
+  const clearNumberInputDraft = (draftKey: string): void => {
+    setNumberDrafts((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, draftKey)) {
+        return prev;
+      }
+
+      const next = { ...prev };
+      delete next[draftKey];
+      return next;
+    });
+  };
+
+  const onNumberInputChange = (draftKey: string, rawValue: string, commit: (nextValue: number) => void): void => {
+    setNumberDrafts((prev) => (prev[draftKey] === rawValue ? prev : { ...prev, [draftKey]: rawValue }));
+    commit(toNumber(rawValue));
   };
 
   const commitWarningSnapshot = (): void => {
@@ -1406,10 +1453,13 @@ function App() {
   };
 
   const applyCandidateAccounts = (candidate: OptimizeCandidate): void => {
-    setState((prev) => ({
-      ...prev,
-      accounts: candidate.accounts.map((account) => ({ ...account })),
-    }));
+    setNumberDrafts({});
+    setState((prev) =>
+      sanitizePlannerState({
+        ...prev,
+        accounts: candidate.accounts.map((account) => ({ ...account })),
+      }),
+    );
   };
 
   const openOptimizerPreview = async (): Promise<void> => {
@@ -1489,7 +1539,7 @@ function App() {
       return;
     }
 
-    setState(clonePlannerState(undoSnapshot));
+    setState(sanitizePlannerState(clonePlannerState(undoSnapshot)));
     setUndoSnapshot(null);
     setOptimizeSourceSnapshot(null);
     setOptimizerNotice('');
@@ -1498,7 +1548,7 @@ function App() {
 
   const closeOptimizerPreview = (): void => {
     if (optimizeSourceSnapshot) {
-      setState(clonePlannerState(optimizeSourceSnapshot));
+      setState(sanitizePlannerState(clonePlannerState(optimizeSourceSnapshot)));
     }
     setOptimizeSourceSnapshot(null);
     setOptimizerNotice('');
@@ -1658,10 +1708,12 @@ function App() {
         if (targetAccountId) {
           const helperEvent = createEvent(targetAccountId);
           setTourAddedEventId(helperEvent.id);
-          setState((prev) => ({
-            ...prev,
-            events: [...prev.events, helperEvent],
-          }));
+          setState((prev) =>
+            sanitizePlannerState({
+              ...prev,
+              events: [...prev.events, helperEvent],
+            }),
+          );
         }
       }
     }
@@ -1674,10 +1726,10 @@ function App() {
 
         const [firstEvent, ...rest] = prev.events;
         const updatedFirst = withEventFrequency(firstEvent, step.beforeEnter?.eventFrequency ?? firstEvent.frequency, prev.projectionYears * 12);
-        return {
+        return sanitizePlannerState({
           ...prev,
           events: [updatedFirst, ...rest],
-        };
+        });
       });
     }
 
@@ -1868,14 +1920,24 @@ function App() {
       return;
     }
 
+    if (file.size > HARD_LIMITS.maxImportBytes) {
+      setImportError(`Import failed. File exceeds ${formatNumber(HARD_LIMITS.maxImportBytes)} bytes.`);
+      setImportNotice('');
+      event.target.value = '';
+      return;
+    }
+
     try {
       const text = await file.text();
-      const parsed = importPlannerState(text);
+      const { state: parsed, notices } = importPlannerStateWithReport(text);
       setState(parsed);
       setWarningSnapshot(clonePlannerState(parsed));
+      setImportNotice(notices.length > 0 ? `Import completed with adjustments: ${notices.join(' ')}` : '');
       setImportError('');
-    } catch {
-      setImportError('Import failed. The file is not valid planner JSON.');
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'The file is not valid planner JSON.';
+      setImportError(`Import failed. ${detail}`);
+      setImportNotice('');
     } finally {
       event.target.value = '';
     }
@@ -1894,10 +1956,11 @@ function App() {
   };
 
   const resetDefaults = (): void => {
-    const defaults = createDefaultPlannerState();
+    const defaults = sanitizePlannerState(createDefaultPlannerState());
     setState(defaults);
     setWarningSnapshot(clonePlannerState(defaults));
     setImportError('');
+    setImportNotice('');
   };
 
   const onDragStart = (event: DragEvent<HTMLButtonElement>, accountId: string): void => {
@@ -2074,8 +2137,13 @@ function App() {
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
                     type="number"
                     step="1"
-                    value={state.incomeMonthly}
-                    onChange={(event) => updateState((prev) => ({ ...prev, incomeMonthly: toNumber(event.target.value) }))}
+                    value={getNumberInputValue('incomeMonthly', state.incomeMonthly)}
+                    onChange={(event) =>
+                      onNumberInputChange('incomeMonthly', event.target.value, (value) =>
+                        updateState((prev) => ({ ...prev, incomeMonthly: value })),
+                      )
+                    }
+                    onBlur={() => clearNumberInputDraft('incomeMonthly')}
                   />
                 </label>
                 <label className="text-xs xl:text-sm">
@@ -2089,10 +2157,13 @@ function App() {
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
                     type="number"
                     step="1"
-                    value={state.incomeAnnualGrowthPct}
+                    value={getNumberInputValue('incomeAnnualGrowthPct', state.incomeAnnualGrowthPct)}
                     onChange={(event) =>
-                      updateState((prev) => ({ ...prev, incomeAnnualGrowthPct: toNumber(event.target.value) }))
+                      onNumberInputChange('incomeAnnualGrowthPct', event.target.value, (value) =>
+                        updateState((prev) => ({ ...prev, incomeAnnualGrowthPct: value })),
+                      )
                     }
+                    onBlur={() => clearNumberInputDraft('incomeAnnualGrowthPct')}
                   />
                 </label>
                 <label className="text-xs xl:text-sm">
@@ -2106,8 +2177,13 @@ function App() {
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
                     type="number"
                     step="1"
-                    value={state.billsMonthly}
-                    onChange={(event) => updateState((prev) => ({ ...prev, billsMonthly: toNumber(event.target.value) }))}
+                    value={getNumberInputValue('billsMonthly', state.billsMonthly)}
+                    onChange={(event) =>
+                      onNumberInputChange('billsMonthly', event.target.value, (value) =>
+                        updateState((prev) => ({ ...prev, billsMonthly: value })),
+                      )
+                    }
+                    onBlur={() => clearNumberInputDraft('billsMonthly')}
                   />
                 </label>
                 <label className="text-xs xl:text-sm">
@@ -2123,10 +2199,13 @@ function App() {
                     step="1"
                     min={0}
                     max={100}
-                    value={state.tithingPct}
+                    value={getNumberInputValue('tithingPct', state.tithingPct)}
                     onChange={(event) =>
-                      updateState((prev) => ({ ...prev, tithingPct: clampPercent(toNumber(event.target.value)) }))
+                      onNumberInputChange('tithingPct', event.target.value, (value) =>
+                        updateState((prev) => ({ ...prev, tithingPct: clampPercent(value) })),
+                      )
                     }
+                    onBlur={() => clearNumberInputDraft('tithingPct')}
                   />
                 </label>
               </div>
@@ -2134,16 +2213,19 @@ function App() {
                   <div className="mt-3 space-y-3">
                 <ValueModeField
                   label="Consumables"
-                  value={state.consumablesValue}
+                  value={getNumberInputValue('consumablesValue', state.consumablesValue)}
                   mode={state.consumablesMode}
                   inputDataTourId="tour-cashflow-consumables-value"
                   modeDataTourId="tour-cashflow-consumables-mode"
-                  onValueChange={(value) =>
-                    updateState((prev) => ({
-                      ...prev,
-                      consumablesValue: prev.consumablesMode === 'percent_income' ? clampPercent(value) : value,
-                    }))
+                  onValueChange={(rawValue) =>
+                    onNumberInputChange('consumablesValue', rawValue, (value) =>
+                      updateState((prev) => ({
+                        ...prev,
+                        consumablesValue: prev.consumablesMode === 'percent_income' ? clampPercent(value) : value,
+                      })),
+                    )
                   }
+                  onValueBlur={() => clearNumberInputDraft('consumablesValue')}
                   onModeChange={switchConsumablesMode}
                   onInfo={() => openInfo('consumables_value')}
                 />
@@ -2370,6 +2452,9 @@ function App() {
               <div id="accounts-section" className="space-y-2 overflow-x-auto">
                 {state.accounts.map((account, accountIndex) => {
                   const amount = getMonthlyAmount(account);
+                  const minAmount =
+                    account.optimizerMinPaymentMonthly ??
+                    (account.type === 'debt' ? account.monthlyPayment : account.monthlyContribution);
                   const isDropTarget = dropTargetAccountId === account.id && draggedAccountId !== account.id;
                   const typeBadgeClass = accountTypeBadgeClass[account.type];
                   const isDisabledAccount = !account.enabled;
@@ -2388,6 +2473,9 @@ function App() {
                     isDisabledAccount ? 'text-slate-500 hover:text-slate-300' : 'text-slate-300 hover:text-slate-100'
                   }`;
                   const useMortgageSplitMenu = account.type === 'debt' && Boolean(account.amortized);
+                  const accountRowGridClass = isLargeScreen
+                    ? 'grid min-w-[1000px] grid-cols-[auto_minmax(260px,1fr)_150px_120px_150px_150px_auto] items-end gap-2'
+                    : 'grid min-w-[715px] grid-cols-[auto_minmax(225px,1fr)_120px_120px_120px_auto] items-end gap-2';
 
                   return (
                     <div
@@ -2404,7 +2492,7 @@ function App() {
                             : 'border-slate-800 bg-slate-950/15'
                       }`}
                     >
-                      <div className="grid min-w-[715px] grid-cols-[auto_minmax(225px,1fr)_120px_120px_120px_auto] items-end gap-2 xl:min-w-[860px] xl:grid-cols-[auto_minmax(260px,1fr)_150px_120px_150px_auto]">
+                      <div className={accountRowGridClass}>
                         <button
                           aria-label={`Drag ${account.name}`}
                           type="button"
@@ -2458,10 +2546,13 @@ function App() {
                             className={rowInputClass}
                             type="number"
                             step="1"
-                            value={account.startingBalance}
+                            value={getNumberInputValue(`account-${account.id}-starting-balance`, account.startingBalance)}
                             onChange={(event) =>
-                              updateAccount(account.id, (prev) => ({ ...prev, startingBalance: toNumber(event.target.value) }))
+                              onNumberInputChange(`account-${account.id}-starting-balance`, event.target.value, (value) =>
+                                updateAccount(account.id, (prev) => ({ ...prev, startingBalance: value })),
+                              )
                             }
+                            onBlur={() => clearNumberInputDraft(`account-${account.id}-starting-balance`)}
                           />
                         </label>
                         <label className={rowLabelClass}>
@@ -2475,10 +2566,13 @@ function App() {
                             className={rowInputClass}
                             type="number"
                             step="1"
-                            value={account.annualRatePct}
+                            value={getNumberInputValue(`account-${account.id}-annual-rate`, account.annualRatePct)}
                             onChange={(event) =>
-                              updateAccount(account.id, (prev) => ({ ...prev, annualRatePct: toNumber(event.target.value) }))
+                              onNumberInputChange(`account-${account.id}-annual-rate`, event.target.value, (value) =>
+                                updateAccount(account.id, (prev) => ({ ...prev, annualRatePct: value })),
+                              )
                             }
+                            onBlur={() => clearNumberInputDraft(`account-${account.id}-annual-rate`)}
                           />
                         </label>
                         <label className={rowLabelClass}>
@@ -2492,12 +2586,40 @@ function App() {
                             className={rowInputClass}
                             type="number"
                             step="1"
-                            value={amount}
+                            value={getNumberInputValue(`account-${account.id}-monthly-amount`, amount)}
                             onChange={(event) =>
-                              updateAccount(account.id, (prev) => withMonthlyAmount(prev, toNumber(event.target.value)))
+                              onNumberInputChange(`account-${account.id}-monthly-amount`, event.target.value, (value) =>
+                                updateAccount(account.id, (prev) => withMonthlyAmount(prev, value)),
+                              )
                             }
+                            onBlur={() => clearNumberInputDraft(`account-${account.id}-monthly-amount`)}
                           />
                         </label>
+                        {isLargeScreen ? (
+                          <label className={rowLabelClass}>
+                            <span className="flex items-start justify-between gap-2">
+                              <span>Min Amount</span>
+                              <InfoButton onClick={() => openInfo('account_min_amount')} ariaLabel="Min Amount info" />
+                            </span>
+                            <input
+                              aria-label={`Min Amount Inline ${account.id}`}
+                              className={rowInputClass}
+                              type="number"
+                              min={0}
+                              step="1"
+                              value={getNumberInputValue(`account-${account.id}-min-amount`, minAmount)}
+                              onChange={(event) =>
+                                onNumberInputChange(`account-${account.id}-min-amount`, event.target.value, (value) =>
+                                  updateAccount(account.id, (prev) => ({
+                                    ...prev,
+                                    optimizerMinPaymentMonthly: Math.max(0, value),
+                                  })),
+                                )
+                              }
+                              onBlur={() => clearNumberInputDraft(`account-${account.id}-min-amount`)}
+                            />
+                          </label>
+                        ) : null}
                         <div className="relative mb-0.5">
                           <button
                             aria-label={`Account Actions ${account.id}`}
@@ -2592,30 +2714,32 @@ function App() {
                               <InfoButton onClick={() => openInfo('account_enabled')} ariaLabel="Enabled info" />
                             </div>
 
-                            <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
-                              <span className="flex items-start justify-between gap-2">
-                                <span>Min Amount</span>
-                                <InfoButton onClick={() => openInfo('account_min_amount')} ariaLabel="Min Amount info" />
-                              </span>
-                              <input
-                                aria-label={`Min Amount ${account.id}`}
-                                data-tour-id={`tour-account-menu-${accountIndex}-min-amount`}
-                                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
-                                type="number"
-                                min={0}
-                                step="1"
-                                value={
-                                  account.optimizerMinPaymentMonthly ??
-                                  (account.type === 'debt' ? account.monthlyPayment : account.monthlyContribution)
-                                }
-                                onChange={(event) =>
-                                  updateAccount(account.id, (prev) => ({
-                                    ...prev,
-                                    optimizerMinPaymentMonthly: Math.max(0, toNumber(event.target.value)),
-                                  }))
-                                }
-                              />
-                            </label>
+                            {!isLargeScreen ? (
+                              <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
+                                <span className="flex items-start justify-between gap-2">
+                                  <span>Min Amount</span>
+                                  <InfoButton onClick={() => openInfo('account_min_amount')} ariaLabel="Min Amount info" />
+                                </span>
+                                <input
+                                  aria-label={`Min Amount ${account.id}`}
+                                  data-tour-id={`tour-account-menu-${accountIndex}-min-amount`}
+                                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"
+                                  type="number"
+                                  min={0}
+                                  step="1"
+                                  value={getNumberInputValue(`account-${account.id}-min-amount`, minAmount)}
+                                  onChange={(event) =>
+                                    onNumberInputChange(`account-${account.id}-min-amount`, event.target.value, (value) =>
+                                      updateAccount(account.id, (prev) => ({
+                                        ...prev,
+                                        optimizerMinPaymentMonthly: Math.max(0, value),
+                                      })),
+                                    )
+                                  }
+                                  onBlur={() => clearNumberInputDraft(`account-${account.id}-min-amount`)}
+                                />
+                              </label>
+                            ) : null}
 
                             {account.type === 'debt' ? (
                               <div className="mt-2 flex items-center justify-between gap-2 text-sm text-slate-200">
@@ -2677,13 +2801,19 @@ function App() {
                                     type="number"
                                     min={0}
                                     step="1"
-                                    value={account.originationAmount ?? account.startingBalance}
+                                    value={getNumberInputValue(
+                                      `account-${account.id}-origination-amount`,
+                                      account.originationAmount ?? account.startingBalance,
+                                    )}
                                     onChange={(event) =>
-                                      updateAccount(account.id, (prev) => ({
-                                        ...prev,
-                                        originationAmount: Math.max(0, toNumber(event.target.value)),
-                                      }))
+                                      onNumberInputChange(`account-${account.id}-origination-amount`, event.target.value, (value) =>
+                                        updateAccount(account.id, (prev) => ({
+                                          ...prev,
+                                          originationAmount: Math.max(0, value),
+                                        })),
+                                      )
                                     }
+                                    onBlur={() => clearNumberInputDraft(`account-${account.id}-origination-amount`)}
                                   />
                                 </label>
                                 <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
@@ -2701,13 +2831,16 @@ function App() {
                                     type="number"
                                     min={1}
                                     step="1"
-                                    value={account.amortizationTermYears ?? 30}
+                                    value={getNumberInputValue(`account-${account.id}-term-years`, account.amortizationTermYears ?? 30)}
                                     onChange={(event) =>
-                                      updateAccount(account.id, (prev) => ({
-                                        ...prev,
-                                        amortizationTermYears: Math.max(1, Math.round(toNumber(event.target.value))),
-                                      }))
+                                      onNumberInputChange(`account-${account.id}-term-years`, event.target.value, (value) =>
+                                        updateAccount(account.id, (prev) => ({
+                                          ...prev,
+                                          amortizationTermYears: Math.max(1, Math.round(value)),
+                                        })),
+                                      )
                                     }
+                                    onBlur={() => clearNumberInputDraft(`account-${account.id}-term-years`)}
                                   />
                                 </label>
                                 <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
@@ -2725,13 +2858,16 @@ function App() {
                                     type="number"
                                     min={0}
                                     step="1"
-                                    value={account.escrowMonthly ?? 0}
+                                    value={getNumberInputValue(`account-${account.id}-escrow-monthly`, account.escrowMonthly ?? 0)}
                                     onChange={(event) =>
-                                      updateAccount(account.id, (prev) => ({
-                                        ...prev,
-                                        escrowMonthly: Math.max(0, toNumber(event.target.value)),
-                                      }))
+                                      onNumberInputChange(`account-${account.id}-escrow-monthly`, event.target.value, (value) =>
+                                        updateAccount(account.id, (prev) => ({
+                                          ...prev,
+                                          escrowMonthly: Math.max(0, value),
+                                        })),
+                                      )
                                     }
+                                    onBlur={() => clearNumberInputDraft(`account-${account.id}-escrow-monthly`)}
                                   />
                                 </label>
                               </>
@@ -2837,13 +2973,19 @@ function App() {
                                     type="number"
                                     min={0}
                                     step="1"
-                                    value={account.originationAmount ?? account.startingBalance}
+                                    value={getNumberInputValue(
+                                      `account-${account.id}-origination-amount`,
+                                      account.originationAmount ?? account.startingBalance,
+                                    )}
                                     onChange={(event) =>
-                                      updateAccount(account.id, (prev) => ({
-                                        ...prev,
-                                        originationAmount: Math.max(0, toNumber(event.target.value)),
-                                      }))
+                                      onNumberInputChange(`account-${account.id}-origination-amount`, event.target.value, (value) =>
+                                        updateAccount(account.id, (prev) => ({
+                                          ...prev,
+                                          originationAmount: Math.max(0, value),
+                                        })),
+                                      )
                                     }
+                                    onBlur={() => clearNumberInputDraft(`account-${account.id}-origination-amount`)}
                                   />
                                 </label>
                                 <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
@@ -2861,13 +3003,16 @@ function App() {
                                     type="number"
                                     min={1}
                                     step="1"
-                                    value={account.amortizationTermYears ?? 30}
+                                    value={getNumberInputValue(`account-${account.id}-term-years`, account.amortizationTermYears ?? 30)}
                                     onChange={(event) =>
-                                      updateAccount(account.id, (prev) => ({
-                                        ...prev,
-                                        amortizationTermYears: Math.max(1, Math.round(toNumber(event.target.value))),
-                                      }))
+                                      onNumberInputChange(`account-${account.id}-term-years`, event.target.value, (value) =>
+                                        updateAccount(account.id, (prev) => ({
+                                          ...prev,
+                                          amortizationTermYears: Math.max(1, Math.round(value)),
+                                        })),
+                                      )
                                     }
+                                    onBlur={() => clearNumberInputDraft(`account-${account.id}-term-years`)}
                                   />
                                 </label>
                                 <label className="mt-3 block text-xs uppercase tracking-wide text-slate-400">
@@ -2885,13 +3030,16 @@ function App() {
                                     type="number"
                                     min={0}
                                     step="1"
-                                    value={account.escrowMonthly ?? 0}
+                                    value={getNumberInputValue(`account-${account.id}-escrow-monthly`, account.escrowMonthly ?? 0)}
                                     onChange={(event) =>
-                                      updateAccount(account.id, (prev) => ({
-                                        ...prev,
-                                        escrowMonthly: Math.max(0, toNumber(event.target.value)),
-                                      }))
+                                      onNumberInputChange(`account-${account.id}-escrow-monthly`, event.target.value, (value) =>
+                                        updateAccount(account.id, (prev) => ({
+                                          ...prev,
+                                          escrowMonthly: Math.max(0, value),
+                                        })),
+                                      )
                                     }
+                                    onBlur={() => clearNumberInputDraft(`account-${account.id}-escrow-monthly`)}
                                   />
                                 </label>
                               </div>
@@ -3003,8 +3151,13 @@ function App() {
                             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
                             type="number"
                             step="1"
-                            value={eventItem.amount}
-                            onChange={(event) => updateEvent(eventItem.id, (prev) => ({ ...prev, amount: toNumber(event.target.value) }))}
+                            value={getNumberInputValue(`event-${eventItem.id}-amount`, eventItem.amount)}
+                            onChange={(event) =>
+                              onNumberInputChange(`event-${eventItem.id}-amount`, event.target.value, (value) =>
+                                updateEvent(eventItem.id, (prev) => ({ ...prev, amount: value })),
+                              )
+                            }
+                            onBlur={() => clearNumberInputDraft(`event-${eventItem.id}-amount`)}
                           />
                         </label>
                         <label className="text-xs uppercase tracking-wide text-slate-400">
@@ -3046,13 +3199,16 @@ function App() {
                               step="1"
                               min={1}
                               max={12}
-                              value={eventItem.monthOfYear ?? 1}
+                              value={getNumberInputValue(`event-${eventItem.id}-month-of-year`, eventItem.monthOfYear ?? 1)}
                               onChange={(event) =>
-                                updateEvent(eventItem.id, (prev) => ({
-                                  ...prev,
-                                  monthOfYear: Math.min(12, Math.max(1, Math.round(toNumber(event.target.value)))),
-                                }))
+                                onNumberInputChange(`event-${eventItem.id}-month-of-year`, event.target.value, (value) =>
+                                  updateEvent(eventItem.id, (prev) => ({
+                                    ...prev,
+                                    monthOfYear: Math.min(12, Math.max(1, Math.round(value))),
+                                  })),
+                                )
                               }
+                              onBlur={() => clearNumberInputDraft(`event-${eventItem.id}-month-of-year`)}
                             />
                           </label>
                         ) : null}
@@ -3069,19 +3225,22 @@ function App() {
                               type="number"
                               step="1"
                               min={0}
-                              value={eventItem.oneTimeMonthIndex ?? 0}
+                              value={getNumberInputValue(`event-${eventItem.id}-occurs-after`, eventItem.oneTimeMonthIndex ?? 0)}
                               onChange={(event) =>
-                                updateEvent(eventItem.id, (prev) => ({
-                                  ...withEventDurationUnits(
-                                    {
-                                      ...prev,
-                                      oneTimeMonthIndex: toNonNegativeInt(toNumber(event.target.value)),
-                                    },
-                                    1,
-                                    'one_time',
-                                  ),
-                                }))
+                                onNumberInputChange(`event-${eventItem.id}-occurs-after`, event.target.value, (value) =>
+                                  updateEvent(eventItem.id, (prev) => ({
+                                    ...withEventDurationUnits(
+                                      {
+                                        ...prev,
+                                        oneTimeMonthIndex: toNonNegativeInt(value),
+                                      },
+                                      1,
+                                      'one_time',
+                                    ),
+                                  })),
+                                )
                               }
+                              onBlur={() => clearNumberInputDraft(`event-${eventItem.id}-occurs-after`)}
                             />
                           </label>
                         ) : null}
@@ -3098,20 +3257,23 @@ function App() {
                               type="number"
                               step="1"
                               min={0}
-                              value={eventItem.startMonthIndex}
+                              value={getNumberInputValue(`event-${eventItem.id}-start-after`, eventItem.startMonthIndex)}
                               onChange={(event) =>
-                                updateEvent(eventItem.id, (prev) => {
-                                  const nextStart = toNonNegativeInt(toNumber(event.target.value));
-                                  const durationUnits = getEventDurationUnits(prev, projectionHorizonMonths);
-                                  return withEventDurationUnits(
-                                    {
-                                      ...prev,
-                                      startMonthIndex: nextStart,
-                                    },
-                                    durationUnits,
-                                  );
-                                })
+                                onNumberInputChange(`event-${eventItem.id}-start-after`, event.target.value, (value) =>
+                                  updateEvent(eventItem.id, (prev) => {
+                                    const nextStart = toNonNegativeInt(value);
+                                    const durationUnits = getEventDurationUnits(prev, projectionHorizonMonths);
+                                    return withEventDurationUnits(
+                                      {
+                                        ...prev,
+                                        startMonthIndex: nextStart,
+                                      },
+                                      durationUnits,
+                                    );
+                                  }),
+                                )
                               }
+                              onBlur={() => clearNumberInputDraft(`event-${eventItem.id}-start-after`)}
                             />
                           </label>
                         ) : null}
@@ -3128,12 +3290,16 @@ function App() {
                               type="number"
                               step="1"
                               min={1}
-                              value={getEventDurationUnits(eventItem, projectionHorizonMonths)}
+                              value={getNumberInputValue(
+                                `event-${eventItem.id}-duration`,
+                                getEventDurationUnits(eventItem, projectionHorizonMonths),
+                              )}
                               onChange={(event) =>
-                                updateEvent(eventItem.id, (prev) =>
-                                  withEventDurationUnits(prev, toPositiveInt(toNumber(event.target.value))),
+                                onNumberInputChange(`event-${eventItem.id}-duration`, event.target.value, (value) =>
+                                  updateEvent(eventItem.id, (prev) => withEventDurationUnits(prev, toPositiveInt(value))),
                                 )
                               }
+                              onBlur={() => clearNumberInputDraft(`event-${eventItem.id}-duration`)}
                             />
                           </label>
                         ) : null}
@@ -3306,6 +3472,7 @@ function App() {
                 </button>
               </div>
               {importError ? <p className="mt-2 text-sm text-rose-300">{importError}</p> : null}
+              {importNotice ? <p className="mt-2 text-sm text-amber-200">{importNotice}</p> : null}
             </section>
 
           </div>
@@ -3330,10 +3497,14 @@ function App() {
                     type="number"
                     step="1"
                     min={1}
-                    value={state.projectionYears}
+                    max={HARD_LIMITS.maxProjectionYears}
+                    value={getNumberInputValue('projectionYears', state.projectionYears)}
                     onChange={(event) =>
-                      updateState((prev) => ({ ...prev, projectionYears: Math.max(1, Math.round(toNumber(event.target.value))) }))
+                      onNumberInputChange('projectionYears', event.target.value, (value) =>
+                        updateState((prev) => ({ ...prev, projectionYears: Math.max(1, Math.round(value)) })),
+                      )
                     }
+                    onBlur={() => clearNumberInputDraft('projectionYears')}
                   />
                 </label>
               </div>
@@ -3602,11 +3773,12 @@ function App() {
 
 interface ValueModeFieldProps {
   label: string;
-  value: number;
+  value: number | string;
   mode: ConsumablesMode;
   inputDataTourId?: string;
   modeDataTourId?: string;
-  onValueChange: (value: number) => void;
+  onValueChange: (rawValue: string) => void;
+  onValueBlur?: () => void;
   onModeChange: (mode: 'amount' | 'percent_income') => void;
   onInfo: () => void;
 }
@@ -3618,6 +3790,7 @@ function ValueModeField({
   inputDataTourId,
   modeDataTourId,
   onValueChange,
+  onValueBlur,
   onModeChange,
   onInfo,
 }: ValueModeFieldProps) {
@@ -3639,7 +3812,8 @@ function ValueModeField({
             type="number"
             step="1"
             value={value}
-            onChange={(event) => onValueChange(toNumber(event.target.value))}
+            onChange={(event) => onValueChange(event.target.value)}
+            onBlur={onValueBlur}
           />
           <div className="flex items-center gap-2">
             <div data-tour-id={modeDataTourId} className="inline-flex overflow-hidden rounded-lg border border-slate-700">

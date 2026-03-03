@@ -8,6 +8,7 @@ import type {
   ScheduledEvent,
   SnowballDebugSnapshot,
 } from './types';
+import { HARD_LIMITS } from './limits';
 
 const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max);
 
@@ -241,7 +242,9 @@ export const getLeftoverMoneyInfo = (state: PlannerState, monthIndex = 0): Lefto
 };
 
 export const runProjection = (state: PlannerState, options?: ProjectionOptions): ProjectionResult => {
-  const horizonMonths = Math.max(1, Math.round(state.projectionYears * 12));
+  const requestedHorizonMonths = Math.max(1, Math.round(state.projectionYears * 12));
+  const maxHorizonMonths = HARD_LIMITS.maxProjectionYears * 12;
+  const horizonMonths = Math.min(requestedHorizonMonths, maxHorizonMonths);
   const startDate = options?.startDate ?? new Date(new Date().getFullYear(), new Date().getMonth(), 1);
   const monthlyInflation = annualPctToMonthlyRate(FIXED_ANNUAL_INFLATION_PCT);
   const monthlyIncomeGrowth = annualPctToMonthlyRate(state.incomeAnnualGrowthPct);
@@ -250,6 +253,12 @@ export const runProjection = (state: PlannerState, options?: ProjectionOptions):
   const isDebtSnowballAccount = (account: Account): boolean => account.type === 'debt' && account.snowballEnabled;
 
   const enabledAccounts = state.accounts.filter((account) => account.enabled);
+  if (requestedHorizonMonths > maxHorizonMonths) {
+    uniqueWarning(
+      warnings,
+      `Projection horizon was capped at ${HARD_LIMITS.maxProjectionYears} years for safety and performance.`,
+    );
+  }
   const amortizationPlans = buildAmortizationPlans(enabledAccounts, startDate, warnings);
   const isAmortizedActiveForMonth = (account: Account, monthIndex: number): boolean => {
     const amortizationPlan = amortizationPlans.get(account.id);
