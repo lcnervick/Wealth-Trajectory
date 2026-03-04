@@ -46,6 +46,7 @@ const tourTargetRetryDelayMs = 80;
 const payoffProjectionMaxYears = 100;
 const tourMinRecommendedWidthPx = 1080;
 const appIconSrc = `${import.meta.env.BASE_URL}large_icon_small.png`;
+const venmoPaySrc = `${import.meta.env.BASE_URL}venmo-pay.png`;
 
 interface TourTargetRect {
   top: number;
@@ -920,6 +921,7 @@ function App() {
     () => shouldShowTerms(initOnboarding()) && !initShowIntroModal(),
   );
   const [showTourViewportWarningModal, setShowTourViewportWarningModal] = useState<boolean>(false);
+  const [showDonateModal, setShowDonateModal] = useState<boolean>(false);
   const [pendingTourAfterTerms, setPendingTourAfterTerms] = useState<boolean>(() => shouldShowTerms(initOnboarding()));
   const [tourActive, setTourActive] = useState<boolean>(false);
   const [tourSteps, setTourSteps] = useState<TourStep[]>([]);
@@ -2085,6 +2087,16 @@ function App() {
                 onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
               >
                 {themeMode === 'dark' ? 'Light Mode' : 'Dark Mode'}
+              </button>
+              <button
+                type="button"
+                aria-label="Open Donate Modal"
+                className={`rounded-lg border border-emerald-700 bg-emerald-950/30 px-3 py-1.5 text-sm hover:bg-emerald-900/40 ${
+                  themeMode === 'light' ? 'text-slate-900' : 'text-emerald-100'
+                }`}
+                onClick={() => setShowDonateModal(true)}
+              >
+                $ Donate
               </button>
             </div>
           </div>
@@ -3654,6 +3666,40 @@ function App() {
                   Continue Anyway
                 </button>
               </div>
+            </div>
+          </div>
+        ) : null}
+
+        {showDonateModal ? (
+          <div className="fixed inset-0 z-[89] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm" onClick={() => setShowDonateModal(false)}>
+            <div
+              className="w-full max-w-xl rounded-2xl border border-emerald-700 bg-slate-900 p-6 shadow-2xl"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-semibold text-emerald-200">Support This Project</h2>
+                  <p className="mt-1 text-sm text-slate-300">
+                    Venmo: <a href="https://venmo.com/Synaptic-Software" target="_blank" rel="noreferrer" className="text-emerald-300 underline">@Synaptic-Software</a>
+                  </p>
+                  <p className="mt-3 max-w-lg text-sm text-slate-300">
+                    If this planner is helpful for you, consider donating. It is free for everyone to use, and support helps keep it free, useful, and ad-free.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close Donate Modal"
+                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+                  onClick={() => setShowDonateModal(false)}
+                >
+                  Close
+                </button>
+              </div>
+              <img
+                src={venmoPaySrc}
+                alt="Venmo QR for Synaptic Software"
+                className="mx-auto mt-4 w-1/2 rounded-xl border border-slate-700 bg-slate-950 object-contain"
+              />
             </div>
           </div>
         ) : null}
